@@ -1,3 +1,4 @@
+import { dashuFeedbackAnswers, dashuFeedbackState, prepareDashuFeedback, applyDashuFeedback, exportDashuFeedback, dashuExportFilename } from './core.js';
 import { visitTrashState, applyVisitTrashAction, expiredVisitTrash, purgeExpiredVisitNotes } from './core.js';
 import { monthlyPlanningState, monthlyPlanningBasis, applyMonthlyPlanning } from './core.js';
 import { peopleBriefSourcePlan, peopleReadingRefreshDecision, validatePeopleBriefResult, currentPeopleReading, peopleReadingPresentation, peopleReadingRequest, preparePeopleReading, applyPeopleReading, planPeopleRelationshipReview, applyPeopleRelationshipReview, peopleAliasLayout, peopleAliasReviewAvailability, peopleRelationshipReviewAvailability, planPeopleAliasReview, applyPeopleAliasReview } from './relations.js';
@@ -4428,6 +4429,10 @@ document.addEventListener('click', event => {
   if(b.hasAttribute('data-typed-report'))return run(()=>openTypedReport(b));
   if (b.hasAttribute('data-feedback-resume')) return run(()=>openMonthlyFeedback(payload.monthlyFeedbackDraft.analysisId,payload.monthlyFeedbackDraft.rowIndex));
   if (b.hasAttribute('data-feedback-open')) return run(()=>openMonthlyFeedback(b.dataset.feedbackOpen,Number(b.dataset.feedbackRow)));
+  if (b.hasAttribute('data-dashu-export-open')) return run(openDashuExport);
+  if (b.hasAttribute('data-dashu-export-preview')) return run(previewDashuExport,'dashu-export-error');
+  if (b.hasAttribute('data-dashu-export-download')) return run(()=>deliverDashuExport(false),'dashu-export-error');
+  if (b.hasAttribute('data-dashu-export-copy')) return run(()=>deliverDashuExport(true),'dashu-export-error');
   if (b.hasAttribute('data-feedback-export-open')) return run(openMonthlyFeedbackExport);
   if (b.hasAttribute('data-feedback-export-preview')) return run(previewMonthlyFeedbackExport,'feedback-export-error');
   if (b.hasAttribute('data-feedback-export-download')) return run(monthlyExportPreview?downloadReviewedMonthlyFeedbackExport:downloadMonthlyFeedbackExport,'feedback-export-error');
@@ -4821,12 +4826,18 @@ function analysisReadingState(item) {
     const draft=payload.draft?.typedFeedback?.analysisId===item.id && payload.draft.typedFeedback.rowIndex===rowIndex;
     return { attention:!!(draft||state.conflict||item.needsReview||!state.reports.length), label:draft?'有未完成草稿':state.conflict?'回報分歧需核對':state.reports.length?`已保存 ${state.reports.length} 次回報`:'尚未回報' };
   }
+  if(item.format==='dashu.visit/2') {
+    const state=dashuFeedbackState(payload.bundle,item.id,rowIndex);
+    const draft=payload.monthlyFeedbackDraft?.analysisId===item.id && payload.monthlyFeedbackDraft.rowIndex===rowIndex;
+    return {attention:!!(draft||state.conflict||item.needsReview||!state.history.length),label:draft?'有未完成草稿':state.conflict?'來源分歧需核對':dashuStatusText(state)};
+  }
   const state=monthlyFeedbackState(payload.bundle,item.id,rowIndex),draft=payload.monthlyFeedbackDraft?.analysisId===item.id && payload.monthlyFeedbackDraft.rowIndex===rowIndex;
   return { attention:!!(draft||state.conflict||item.needsReview||!state.current), label:draft?'有未完成草稿':state.conflict?'回報分歧需核對':state.current?`已填 ${state.current.data.monthlyFeedback.answers.filter(answer=>answer.text.trim()).length}／${item.row.checkpoints.length} 題`:'尚未回報' };
 }
 function analysisCardHTML(item) {
   const status=analysisReadingState(item);
-  return `<details class="analysis-card analysis-reading-card" data-analysis-detail="${esc(item.id)}:card"><summary><strong>${esc(Number(item.salesMonth.slice(-2)))}月警示店 · ${esc(item.channel)}</strong><span>${item.needsReview?'來源需重新核對 · ':''}${esc(status.label)}</span></summary>${item.format==='yq-alert-2' && item.row.previousResult!==null?`<details class="analysis-previous"><summary>分析端回饋（上期）</summary><p class="analysis-verbatim">${esc(item.row.previousResult)}</p><p class="muted">外部唯讀分析，不是拜訪原文或已核實的人物關係。</p></details>`:''}<p class="muted">拜訪 ${esc(item.visitMonth)} · 銷量 ${esc(item.salesMonth)} · ${esc(item.channel)}</p><h4>${esc(item.row.name)}</h4><details class="analysis-detail" data-analysis-detail="${esc(item.id)}:reason"><summary>分析原因與數據</summary><p class="analysis-verbatim">${esc(item.row.reason)}</p></details><details class="analysis-detail" data-analysis-detail="${esc(item.id)}:checkpoints"><summary>現場詢問與執行 · ${item.row.checkpoints.length} 項</summary><ol>${item.row.checkpoints.map(text => `<li class="analysis-verbatim">${esc(text)}</li>`).join('')}</ol></details>${item.format==='yq-alert-2'?typedFeedbackHTML(item):monthlyFeedbackHTML(item)}<details><summary>來源與配對依據</summary><p>${esc(item.file)} · ${esc(item.at)}</p><p>SHA256：${esc(item.blob)}</p><p>確認時名稱：${esc(item.assignments.find(m=>m.storeId === item.storeId)?.name || '')}</p><p>外部分析建議，並非已完成拜訪或已證實事實。</p></details></details>`;
+  const questions=item.format==='dashu.visit/2'?item.row.questions.map(question=>question.text):item.row.checkpoints;
+  return `<details class="analysis-card analysis-reading-card" data-analysis-detail="${esc(item.id)}:card"><summary><strong>${esc(Number(item.salesMonth.slice(-2)))}月警示店 · ${esc(item.channel)}</strong><span>${item.needsReview?'來源需重新核對 · ':''}${esc(status.label)}</span></summary>${item.format==='yq-alert-2' && item.row.previousResult!==null?`<details class="analysis-previous"><summary>分析端回饋（上期）</summary><p class="analysis-verbatim">${esc(item.row.previousResult)}</p><p class="muted">外部唯讀分析，不是拜訪原文或已核實的人物關係。</p></details>`:''}<p class="muted">拜訪 ${esc(item.visitMonth)} · 銷量 ${esc(item.salesMonth)} · ${esc(item.channel)}</p><h4>${esc(item.row.name)}</h4><details class="analysis-detail" data-analysis-detail="${esc(item.id)}:reason"><summary>分析原因與數據</summary><p class="analysis-verbatim">${esc(item.row.reason)}</p></details><details class="analysis-detail" data-analysis-detail="${esc(item.id)}:checkpoints"><summary>現場詢問與執行 · ${questions.length} 項</summary><ol>${questions.map(text => `<li class="analysis-verbatim">${esc(text)}</li>`).join('')}</ol></details>${item.format==='yq-alert-2'?typedFeedbackHTML(item):item.format==='dashu.visit/2'?dashuFeedbackHTML(item):monthlyFeedbackHTML(item)}<details><summary>來源與配對依據</summary><p>${esc(item.file)} · ${esc(item.at)}</p><p>SHA256：${esc(item.blob)}</p><p>確認時名稱：${esc(item.assignments.find(m=>m.storeId === item.storeId)?.name || '')}</p><p>外部分析建議，並非已完成拜訪或已證實事實。</p></details></details>`;
 }
 function monthlyAnalysisStoreHTML(store,placement='all') {
   const items=monthlyAnalysisForStore(payload.bundle,store.id).map(item=>({...item,storeId:store.id})),current=items.filter(item=>(item.current || (placement==='attention'&&item.needsReview)) && (placement==='all'||(placement==='attention'?analysisReadingState(item).attention:!analysisReadingState(item).attention))),history=placement==='attention'?[]:items.filter(item=>!item.current && (placement==='all'||!item.needsReview));
@@ -4837,8 +4848,8 @@ function analysisOverviewHTML(month) {
   const sources = monthlyAnalysisSources(payload.bundle), matches = sources.filter(source=>source.visitMonth === month);
   const draft=payload.monthlyFeedbackDraft, draftSource=draft? sources.find(source=>source.id===draft.analysisId):null, draftStore=draftSource?.assignments[draft.rowIndex];
   const replaced=new Set(matches.flatMap(source=>source.supersedes)),active=matches.filter(source=>!replaced.has(source.id));
-  const alerts=active.flatMap(source=>source.assignments.flatMap((match,rowIndex)=>{if(!match.storeId)return [];const state=source.format==='yq-alert-2'?typedFeedbackState(payload.bundle,source.id,rowIndex):monthlyFeedbackState(payload.bundle,source.id,rowIndex),item=monthlyAnalysisForStore(payload.bundle,match.storeId,month).find(item=>item.id===source.id);return [{...match,source,rowIndex,state,needsReview:!item?.current || item.needsReview}];}));
-  return `<section class="panel monthly-analysis">${draftStore?.storeId?`<p class="muted">未完成回報草稿：<button type="button" class="text-button" data-visit-brief="${esc(draftStore.storeId)}">${esc(draftStore.name)}</button> <button type="button" data-feedback-resume>繼續／查看回報草稿</button>（只在這台裝置，先完成再匯入新期）</p>`:''}<details class="analysis-management"><summary>每月分析與匯出 · ${new Set(alerts.map(row=>row.storeId)).size} 間警示門市</summary>${analysisCodeManagementHTML()}<p>每月選一次 JSON；沿用已確認且仍一致的門市對應，有疑義的逐店核對。新一期取代分析顯示，舊期與現場回報完整保留。</p><button type="button" data-analysis-open>匯入每月分析 JSON</button><button type="button" data-feedback-export-open>匯出給分析</button>${alerts.length?`<h4>${esc(month)} 分析警示門市 · ${new Set(alerts.map(row=>row.storeId)).size} 間</h4><p class="muted">獨立分析名單，不更動既有必訪名單或已訪狀態。</p><ul class="monthly-alert-list">${alerts.map(row=>`<li><button type="button" class="text-button" data-visit-brief="${esc(row.storeId)}">${esc(row.name)}</button><span>${esc(row.source.channel)} · ${row.needsReview?'分析來源需核對':row.state.conflict?'回報分歧需核對':row.state.current?`已回報 ${row.state.current.data.monthlyFeedback.answers.filter(answer=>answer.text.trim()).length}／${row.source.rows[row.rowIndex].checkpoints.length} 題`:row.source.format==='yq-alert-2' && row.state.reports.length?`已回報 ${row.state.reports.length} 次`:'尚未回報'}</span></li>`).join('')}</ul>`:''}<p>${matches.length ? `${esc(month)} 有 ${matches.length} 份來源（含修訂），點門市可讀完整原因與詢問清單。` : `${esc(month)} 尚無分析來源，不會沿用上個月建議。`}</p>${matches.map(s=>`<details><summary>${esc(s.channel)} · ${esc(s.file)} · ${s.assignments.filter(m=>m.storeId).length} 間已對應（含修訂歷史）</summary>${s.assignments.filter(m=>m.storeId).map(m=>`<p><button type="button" class="text-button" data-visit-brief="${esc(m.storeId)}">${esc(m.name)}</button> · ${esc(m.address || '無地址')}</p>`).join('')}</details>`).join('')}<details><summary>全部來源歷史 · ${sources.length} 份</summary>${sources.map(s=>`<p>拜訪 ${esc(s.visitMonth)}／銷量 ${esc(s.salesMonth)} · ${esc(s.channel)} · ${esc(s.file)}</p>`).join('') || '<p>尚無來源</p>'}</details></details></section>`;
+  const alerts=active.flatMap(source=>source.assignments.flatMap((match,rowIndex)=>{if(!match.storeId)return [];const state=source.format==='yq-alert-2'?typedFeedbackState(payload.bundle,source.id,rowIndex):source.format==='dashu.visit/2'?dashuFeedbackState(payload.bundle,source.id,rowIndex):monthlyFeedbackState(payload.bundle,source.id,rowIndex),item=monthlyAnalysisForStore(payload.bundle,match.storeId,month).find(item=>item.id===source.id);return [{...match,source,rowIndex,state,needsReview:!item?.current || item.needsReview}];}));
+  return `<section class="panel monthly-analysis">${draftStore?.storeId?`<p class="muted">未完成回報草稿：<button type="button" class="text-button" data-visit-brief="${esc(draftStore.storeId)}">${esc(draftStore.name)}</button> <button type="button" data-feedback-resume>繼續／查看回報草稿</button>（只在這台裝置，先完成再匯入新期）</p>`:''}<details class="analysis-management"><summary>每月分析與匯出 · ${new Set(alerts.map(row=>row.storeId)).size} 間警示門市</summary>${analysisCodeManagementHTML()}<p>每月選一次 JSON；沿用已確認且仍一致的門市對應，有疑義的逐店核對。新一期取代分析顯示，舊期與現場回報完整保留。</p><button type="button" data-analysis-open>匯入每月分析 JSON</button><button type="button" data-feedback-export-open>匯出給分析</button><button type="button" data-dashu-export-open>大樹第二代：匯出／複製回報</button>${alerts.length?`<h4>${esc(month)} 分析警示門市 · ${new Set(alerts.map(row=>row.storeId)).size} 間</h4><p class="muted">獨立分析名單，不更動既有必訪名單或已訪狀態。</p><ul class="monthly-alert-list">${alerts.map(row=>`<li><button type="button" class="text-button" data-visit-brief="${esc(row.storeId)}">${esc(row.name)}</button><span>${esc(row.source.channel)} · ${row.needsReview?'分析來源需核對':row.state.conflict?'回報分歧需核對':row.source.format==='dashu.visit/2'?dashuStatusText(row.state):row.state.current?`已回報 ${row.state.current.data.monthlyFeedback.answers.filter(answer=>answer.text.trim()).length}／${row.source.rows[row.rowIndex].checkpoints.length} 題`:row.source.format==='yq-alert-2' && row.state.reports.length?`已回報 ${row.state.reports.length} 次`:'尚未回報'}</span></li>`).join('')}</ul>`:''}<p>${matches.length ? `${esc(month)} 有 ${matches.length} 份來源（含修訂），點門市可讀完整原因與詢問清單。` : `${esc(month)} 尚無分析來源，不會沿用上個月建議。`}</p>${matches.map(s=>`<details><summary>${esc(s.channel)} · ${esc(s.file)} · ${s.assignments.filter(m=>m.storeId).length} 間已對應（含修訂歷史）</summary>${s.assignments.filter(m=>m.storeId).map(m=>`<p><button type="button" class="text-button" data-visit-brief="${esc(m.storeId)}">${esc(m.name)}</button> · ${esc(m.address || '無地址')}</p>`).join('')}</details>`).join('')}<details><summary>全部來源歷史 · ${sources.length} 份</summary>${sources.map(s=>`<p>拜訪 ${esc(s.visitMonth)}／銷量 ${esc(s.salesMonth)} · ${esc(s.channel)} · ${esc(s.file)}</p>`).join('') || '<p>尚無來源</p>'}</details></details></section>`;
 }
 function analysisCodeManagementHTML() {
   const choices=analysisStoreCodeChoices(payload.bundle);if(!choices.length)return '';
@@ -4867,7 +4878,7 @@ async function prefillAnalysisMonths() {
   if(!files.length || files.length>2 || files.some(file=>file.size>2097152))return;
   const documents=await Promise.all(files.map(async file=>parseMonthlyAnalysisDocument(new Uint8Array(await file.arrayBuffer()))));
   if(payload!==session || key!==sessionKey || syncEpoch!==epoch || !$('monthly-analysis-dialog').open || document.hidden || pendingLock || files.length!==$('analysis-files').files.length || files.some((file,i)=>file!==$('analysis-files').files[i]))return;
-  const periods=documents.filter(doc=>doc.format==='yq-alert-2');if(!periods.length)return;
+  const periods=documents.filter(doc=>['yq-alert-2','dashu.visit/2'].includes(doc.format)).map(doc=>doc.format==='dashu.visit/2'?{salesMonth:doc.period,visitMonth:shiftMonthlyVisitMonth(doc.period,1)}:doc);if(!periods.length)return;
   if(periods.some(doc=>doc.salesMonth!==periods[0].salesMonth || doc.visitMonth!==periods[0].visitMonth))throw new Error('同批 v2 月份不同，請分批核對。');
   $('analysis-sales').value=periods[0].salesMonth;$('analysis-visit').value=periods[0].visitMonth;
   $('analysis-error').textContent='已依 v2 原檔預填月份，請核對後按「讀取並比對」。';
@@ -4887,9 +4898,10 @@ async function previewAnalysisImport() {
   if(!files.length || files.length>2 || files.some(f=>f.size>2097152)) throw new Error('請選 1–2 份 JSON，每份上限 2 MB。');
   const inputs=await Promise.all(files.map(async file=>({name:file.name,raw:new Uint8Array(await file.arrayBuffer())})));
   guard(); if($('analysis-sales').value!==sales || $('analysis-visit').value!==visit || [...$('analysis-files').files].some((file,i)=>file!==files[i]) || $('analysis-files').files.length!==files.length) throw new Error('選檔或月份已改變，請重新讀取。'); const plan=await prepareMonthlyAnalysis(payload.bundle,inputs,sales,visit);guard();
+  if(visit>='2026-12' && plan.files.some(file=>file.channel==='大樹' && file.format!=='dashu.visit/2')) throw new Error('2026-12 起的大樹拜訪名單請使用 dashu.visit/2。');
   plan.files.forEach(file=>{file.remembered=file.rows.map(row=>rememberedMonthlyAnalysisChoice(payload.bundle,row));});
   analysisImport={plan,session,guard};
-  $('analysis-matches').innerHTML=`<h3>逐間核對 · 只沿用已確認且身分一致的對應</h3><p>v2 僅沿用人工確認的店碼對照；v1 保留原對應流程。同名或不同寫法只列候選，請核對完整名稱與地址；不確定請先關閉，詢問 Kit 後再匯入。選「不套用」仍保存該列原文。</p>${plan.files.map((file,f)=>`<section><h3>${esc(file.channel)} · ${esc(file.name)}</h3>${file.rows.map((row,r)=>`<article class="analysis-card"><h4>${esc(row.name)} · ${esc(row.channel)}${file.format==='yq-alert-2'?` · 店碼 ${esc(row.storeCode)}`:''}</h4>${file.format==='yq-alert-2'?`<p class="muted">核心四題與客製 ${row.checks.length} 題；匯入後由你在門市表單親自作答。</p>${row.previousResult!==null?`<details><summary>分析端回饋（上期）</summary><p class="analysis-verbatim">${esc(row.previousResult)}</p></details>`:''}`:''}<details><summary>完整分析與現場清單</summary><p class="analysis-verbatim">${esc(row.reason)}</p><ol>${row.checkpoints.map(t=>`<li>${esc(t)}</li>`).join('')}</ol></details><label>對應既有門市<select data-analysis-choice="${f}:${r}"><option value="">待核對，請選擇</option><option value="skip">本期不套用至門市（原文留存）</option>${file.candidates[r].map(({store,exact})=>`<option value="${esc(store.id)}" ${file.remembered[r]===store.id?'selected':''}>${file.remembered[r]===store.id?'沿用已確認':exact?'名稱相符候選':'其他同通路'} · ${esc(store.name)} · ${esc(store.address || '無地址，須另行核對')} · ${esc(store.id)}</option>`).join('')}</select></label></article>`).join('')}</section>`).join('')}<button type="button" data-analysis-final>下一步：最後完整名單／全部確認預選</button><div id="analysis-final"></div>`;
+  $('analysis-matches').innerHTML=`<h3>逐間核對 · 只沿用已確認且身分一致的對應</h3><p>佑全 v2 沿用人工確認店碼；大樹第二代保留外部原店名，人工對應既有門市；v1 保留原流程。同名或不同寫法只列候選，請核對完整名稱與地址；不確定請先關閉，詢問 Kit 後再匯入。選「不套用」仍保存該列原文。</p>${plan.files.map((file,f)=>`<section><h3>${esc(file.channel)} · ${esc(file.name)}</h3>${file.rows.map((row,r)=>`<article class="analysis-card"><h4>${esc(row.name)} · ${esc(row.channel)}${file.format==='yq-alert-2'?` · 店碼 ${esc(row.storeCode)}`:''}</h4>${file.format==='yq-alert-2'?`<p class="muted">核心四題與客製 ${row.checks.length} 題；匯入後由你在門市表單親自作答。</p>${row.previousResult!==null?`<details><summary>分析端回饋（上期）</summary><p class="analysis-verbatim">${esc(row.previousResult)}</p></details>`:''}`:''}<details><summary>完整分析與現場清單</summary><p class="analysis-verbatim">${esc(row.reason)}</p><ol>${(file.format==='dashu.visit/2'?row.questions.map(q=>q.text):row.checkpoints).map(t=>`<li>${esc(t)}</li>`).join('')}</ol></details><label>對應既有門市<select data-analysis-choice="${f}:${r}"><option value="">待核對，請選擇</option><option value="skip">本期不套用至門市（原文留存）</option>${file.candidates[r].map(({store,exact})=>`<option value="${esc(store.id)}" ${file.remembered[r]===store.id?'selected':''}>${file.remembered[r]===store.id?'沿用已確認':exact?'名稱相符候選':'其他同通路'} · ${esc(store.name)} · ${esc(store.address || '無地址，須另行核對')} · ${esc(store.id)}</option>`).join('')}</select></label></article>`).join('')}</section>`).join('')}<button type="button" data-analysis-final>下一步：最後完整名單／全部確認預選</button><div id="analysis-final"></div>`;
 }
 function analysisSelections() { return analysisImport.plan.files.map((file,f)=>file.rows.map((_,r)=>document.querySelector(`[data-analysis-choice="${f}:${r}"]`).value)); }
 function finalAnalysisImport() {
@@ -4897,18 +4909,26 @@ function finalAnalysisImport() {
   const choices=analysisSelections(); if(choices.flat().some(v=>!v)) throw new Error('仍有待核對門市，請完成所有列或明確選擇不套用。');
   const ids=choices.flat().filter(v=>v!=='skip');if(new Set(ids).size!==ids.length) throw new Error('同店重複，請先核對。');
   analysisImport.finalChoices=JSON.stringify(choices);
+  analysisImport.dashuWarning=null;
+  if(analysisImport.plan.files.some(file=>file.format==='dashu.visit/2')) {
+    const sources=monthlyAnalysisSources(payload.bundle);
+    const legacyIds=new Set(sources.filter(source=>source.channel==='大樹' && source.format==='yq-alert-1').map(source=>source.id));
+    if(payload.bundle.ops.some(op=>op.data.dashuFeedback))analysisImport.dashuWarning='structured';
+    else if(payload.bundle.ops.some(op=>legacyIds.has(op.data.monthlyFeedback?.analysisId)))analysisImport.dashuWarning='legacy';
+  }
   const changes=monthlyAnalysisChangeSummary(payload.bundle,analysisImport.plan,choices);
-  $('analysis-final').innerHTML=`<h3>最後核對 · 尚未寫入</h3><p>銷量 ${esc(analysisImport.plan.salesMonth)} → 拜訪 ${esc(analysisImport.plan.visitMonth)}，套用 ${ids.length} 間。只更新獨立分析區，門市與原筆記不變。</p>${analysisImport.plan.files.some(file=>file.format==='yq-alert-2')?'<p>本次所選 v2 店碼對應另存人工確認紀錄；之後只有店碼與原門市身分仍一致才自動預選。略過本期不等於撤銷既有店碼。</p>':''}${changes.map(change=>`<p>${esc(change.channel)}：分析新增 ${change.added}／更新 ${change.updated}／本期不再列入 ${change.archived}${change.needsReview?'（歷史來源分歧，請核對）':''}。歷史保留，不新增或刪除門市。</p>`).join('')}${analysisImport.plan.files.map((file,f)=>file.rows.map((row,r)=>{const store=file.candidates[r].find(c=>c.store.id===choices[f][r])?.store;return `<p>${esc(row.channel)}／${esc(row.name)} → <strong>${store?esc(store.name):'不套用（原文保留）'}</strong>${store?`<br>${esc(store.address || '無地址')} · ID ${esc(store.id)}`:''}</p>`;}).join('')).join('')}${analysisImport.plan.files.some(f=>f.replacing)?'<p>本期已有分析；確認後同通路改顯示本批，舊批收合保存。</p>':''}<label class="check"><input id="analysis-ack" type="checkbox">我已核對月份、通路與逐店對應，確認保存此批（舊期及舊批完整保留）</label><button type="button" data-analysis-save>確認名單並保存分析</button>`;
+  $('analysis-final').innerHTML=`<h3>最後核對 · 尚未寫入</h3><p>銷量 ${esc(analysisImport.plan.salesMonth)} → 拜訪 ${esc(analysisImport.plan.visitMonth)}，套用 ${ids.length} 間。只更新獨立分析區，門市與原筆記不變。</p>${analysisImport.plan.files.some(file=>file.format==='yq-alert-2')?'<p>本次所選 v2 店碼對應另存人工確認紀錄；之後只有店碼與原門市身分仍一致才自動預選。略過本期不等於撤銷既有店碼。</p>':''}${changes.map(change=>`<p>${esc(change.channel)}：分析新增 ${change.added}／更新 ${change.updated}／本期不再列入 ${change.archived}${change.needsReview?'（歷史來源分歧，請核對）':''}。歷史保留，不新增或刪除門市。</p>`).join('')}${analysisImport.plan.files.map((file,f)=>file.rows.map((row,r)=>{const store=file.candidates[r].find(c=>c.store.id===choices[f][r])?.store;return `<p>${esc(row.channel)}／${esc(row.name)} → <strong>${store?esc(store.name):'不套用（原文保留）'}</strong>${store?`<br>${esc(store.address || '無地址')} · ID ${esc(store.id)}`:''}</p>`;}).join('')).join('')}${analysisImport.plan.files.some(f=>f.replacing)?'<p>本期已有分析；確認後同通路改顯示本批，舊批收合保存。</p>':''}${analysisImport.dashuWarning==='structured'?'<p>這台裝置已有大樹第二代作答。是否先匯出回報？下載是否存妥由你核對，舊來源與答案留在歷史。</p><button type="button" data-dashu-export-open>先匯出舊回報（稍後重新匯入）</button><label class="check"><input type="checkbox" id="dashu-import-ack">我已另存回報，或選擇稍後從歷史來源匯出</label>':analysisImport.dashuWarning==='legacy'?'<p>這台裝置保存了大樹第一代回報。請先核對先前匯出的檔案。第一代回報會留在原期歷史，供日後查看。</p><label class="check"><input type="checkbox" id="dashu-import-ack">我已核對舊回報，可以繼續匯入</label>':''}<label class="check"><input id="analysis-ack" type="checkbox">我已核對月份、通路與逐店對應，確認保存此批（舊期及舊批完整保留）</label><button type="button" data-analysis-save>確認名單並保存分析</button>`;
 }
 async function saveAnalysisImport() {
   const ctx=analysisImport;if(!ctx) throw new Error('請重新讀取原檔。');ctx.guard();
   const choices=analysisSelections();if(!$('analysis-ack')?.checked || JSON.stringify(choices)!==ctx.finalChoices) throw new Error('請重新查看最後名單並勾選確認。');
+  if(ctx.dashuWarning && !$('dashu-import-ack')?.checked)throw new Error(ctx.dashuWarning==='structured'?'請先選擇匯出，或確認稍後匯出舊回報。':'請先核對已保存的第一代回報。');
   const bundle=await applyMonthlyAnalysis(payload.bundle,ctx.plan,choices,payload.device,true);ctx.guard();
   await persist({...payload,bundle,dirty:true},{guard:ctx.guard});
   $('monthly-analysis-dialog').close();analysisImport=null;render();toast('每月分析已保存，原筆記與拜訪歷史未更改。');
 }
 
-$('monthly-analysis-dialog').addEventListener('close',()=>{analysisImport=null;analysisCodeRevocation=null;monthlyExportPreview=null;});
+$('monthly-analysis-dialog').addEventListener('close',()=>{analysisImport=null;analysisCodeRevocation=null;monthlyExportPreview=null;dashuExportPreview=null;});
 $('monthly-analysis-dialog').addEventListener('change', event=>{ if(event.target.matches('#feedback-export-channel,#feedback-export-month,#feedback-export-format,#feedback-export-history')){monthlyExportPreview=null;if($('feedback-export-preview'))$('feedback-export-preview').innerHTML='';} if(event.target.matches('[data-yq-export-note]') && $('feedback-export-ack'))$('feedback-export-ack').checked=false; if(event.target.matches('[data-analysis-choice]') && analysisImport){delete analysisImport.finalChoices;$('analysis-final').innerHTML='';} if(event.target.matches('#analysis-files,#analysis-sales,#analysis-visit')){analysisImport=null;$('analysis-matches').innerHTML='';if(event.target.id==='analysis-files')void run(prefillAnalysisMonths,'analysis-error');} });
 
 $('review').addEventListener('click',event=>{
@@ -4937,12 +4957,13 @@ function assertMonthlyFeedbackCurrent(ctx) {
   if(!ctx || monthlyFeedbackContext!==ctx || !payload || key!==ctx.key || meta!==ctx.meta || payload.bundle!==ctx.bundle || syncEpoch!==ctx.epoch || document.hidden || pendingLock || updateHolding || syncInProgress || !$('monthly-analysis-dialog').open || (!ctx.readOnly && monthlyVisitMonth()!==ctx.plan.visitMonth))throw new Error('來源、工作階段或月份有變，請重新核對；輸入保留。');
 }
 function monthlyFeedbackInput() {
+  if(monthlyFeedbackContext?.plan.format==='dashu.visit/2')return dashuFeedbackInput();
   return {visitDate:$('monthly-feedback-date').value,answers:[...document.querySelectorAll('[data-feedback-answer]')].map(node=>node.value),notes:$('monthly-feedback-notes').value};
 }
 async function flushMonthlyFeedbackDraft() {
   const ctx=monthlyFeedbackContext;if(!ctx)return;
   clearTimeout(ctx.timer);
-  const draft={format:'monthly-feedback-draft-1',analysisId:ctx.plan.analysisId,rowIndex:ctx.plan.rowIndex,questions:[...ctx.plan.questions],...monthlyFeedbackInput()};
+  const draft={format:ctx.plan.format==='dashu.visit/2'?'dashu-feedback-draft-1':'monthly-feedback-draft-1',analysisId:ctx.plan.analysisId,rowIndex:ctx.plan.rowIndex,questions:[...ctx.plan.questions],...monthlyFeedbackInput()};
   const generation=++ctx.generation;
   ctx.chain=ctx.chain.catch(()=>{}).then(async()=>{
     if(generation!==ctx.generation)return;
@@ -4954,8 +4975,13 @@ async function flushMonthlyFeedbackDraft() {
 }
 async function openMonthlyFeedback(analysisId,rowIndex) {
   if(!payload || !key || pendingLock || updateHolding || autoFetching || syncInProgress || monthlyFeedbackContext || editorContext || singleStoreContext || inlineTextContext || reminderContext || payload.draft || payload.inlineTextDraft || storedReminderDrafts().length || csvImport.hasPending())throw new Error('請先完成目前修改並等同步結束，再填回報。');
+  const analysisSource=monthlyAnalysisSources(payload.bundle).find(source=>source.id===analysisId);
+  if(analysisSource?.format==='dashu.visit/2')return openDashuFeedback(analysisId,rowIndex);
   const draft=payload.monthlyFeedbackDraft;let plan,readOnly=false;
-  try{plan=prepareMonthlyFeedback(payload.bundle,analysisId,rowIndex);}catch(error){
+  try{
+    plan=prepareMonthlyFeedback(payload.bundle,analysisId,rowIndex);
+    if(analysisSource?.channel==='大樹' && plan.visitMonth>='2026-12')throw new Error('2026-12 起的大樹拜訪請使用第二代名單作答。');
+  }catch(error){
     if(!draft || draft.analysisId!==analysisId || draft.rowIndex!==rowIndex)throw error;
     const source=monthlyAnalysisSources(payload.bundle).find(source=>source.id===analysisId),match=source?.assignments[rowIndex];
     if(!match?.storeId)throw error;
@@ -4980,6 +5006,7 @@ async function closeMonthlyFeedback(discard=false) {
   syncScheduler.wake();
 }
 async function saveMonthlyFeedback(event) {
+  if(monthlyFeedbackContext?.plan.format==='dashu.visit/2')return saveDashuFeedback(event);
   event.preventDefault();await run(async()=>{
     const ctx=monthlyFeedbackContext;if(ctx?.readOnly)throw new Error('過期草稿僅供查看，不可套用。');assertMonthlyFeedbackCurrent(ctx);await flushMonthlyFeedbackDraft();assertMonthlyFeedbackCurrent(ctx);
     const input=monthlyFeedbackInput();await applyMonthlyFeedback(payload.bundle,ctx.plan,input,payload.device);assertMonthlyFeedbackCurrent(ctx);
@@ -4996,12 +5023,13 @@ async function saveMonthlyFeedback(event) {
 function openMonthlyFeedbackExport() {
   assertMonthlyVisitIdle();monthlyExportPreview=null;
   const month=monthlyVisitSelectedMonth || monthlyVisitMonth(),sources=monthlyAnalysisSources(payload.bundle),replaced=new Set(sources.flatMap(s=>s.supersedes)),hasV2=sources.some(s=>s.channel==='佑全' && s.visitMonth===month && s.format==='yq-alert-2' && !replaced.has(s.id));
-  $('monthly-analysis-dialog').innerHTML=`<h2 id="analysis-title" data-dialog-focus tabindex="-1" autofocus>匯出給分析</h2><p>先逐店預覽；佑全 v2 可逐筆勾除直接連結的自由筆記。明文檔只由你自行下載及交給分析端，不自動傳送。</p><label>通路<select id="feedback-export-channel"><option ${!hasV2?'selected':''}>大樹</option><option ${hasV2?'selected':''}>佑全</option></select></label><label>建議拜訪月份<input type="month" id="feedback-export-month" value="${esc(month)}"></label><label>輸出格式<select id="feedback-export-format"><option value="legacy" ${!hasV2?'selected':''}>既有 v1 回報（保留原格式）</option><option value="typed" ${hasV2?'selected':''}>佑全 v2 結構化回報（yq-report-1）</option></select></label><label class="check"><input type="checkbox" id="feedback-export-history">既有 v1 格式：包含此期被接替的 v1 分析與回報歷史</label><p class="muted">v2 自動包含全部訪次及引用的舊來源；每次回報只取其已保存最新修訂，舊修訂仍留在 App。v1 需另外使用原格式匯出，不猜轉舊答案。</p><p id="feedback-export-error" class="error" role="alert"></p><button type="button" data-feedback-export-preview>產生匯出預覽</button><div id="feedback-export-preview"></div><div class="dialog-footer"><button type="button" data-close="monthly-analysis-dialog">取消，不下載</button></div>`;
+  $('monthly-analysis-dialog').innerHTML=`<h2 id="analysis-title" data-dialog-focus tabindex="-1" autofocus>匯出給分析</h2><p>先逐店預覽；佑全 v2 可逐筆勾除直接連結的自由筆記。明文檔只由你自行下載及交給分析端，不自動傳送。</p><label>通路<select id="feedback-export-channel"><option>佑全</option></select></label><label>建議拜訪月份<input type="month" id="feedback-export-month" value="${esc(month)}"></label><label>輸出格式<select id="feedback-export-format"><option value="legacy" ${!hasV2?'selected':''}>既有 v1 回報（保留原格式）</option><option value="typed" ${hasV2?'selected':''}>佑全 v2 結構化回報（yq-report-1）</option></select></label><label class="check"><input type="checkbox" id="feedback-export-history">既有 v1 格式：包含此期被接替的 v1 分析與回報歷史</label><p class="muted">v2 自動包含全部訪次及引用的舊來源；每次回報只取其已保存最新修訂，舊修訂仍留在 App。v1 需另外使用原格式匯出，不猜轉舊答案。</p><p id="feedback-export-error" class="error" role="alert"></p><button type="button" data-feedback-export-preview>產生匯出預覽</button><div id="feedback-export-preview"></div><div class="dialog-footer"><button type="button" data-close="monthly-analysis-dialog">取消，不下載</button></div>`;
   openDialog($('monthly-analysis-dialog'));
 }
 let monthlyExportPreview=null;
 function previewMonthlyFeedbackExport() {
   const channel=$('feedback-export-channel').value,month=$('feedback-export-month').value,typed=$('feedback-export-format').value==='typed',at=new Date().toISOString(),includeHistory=$('feedback-export-history').checked;
+  if(channel==='大樹')throw new Error('大樹請使用第二代匯出入口。');
   const result=typed?exportTypedFeedback(payload.bundle,channel,month,{appVersion:APP_VERSION,at}):exportMonthlyFeedback(payload.bundle,channel,month,{includeHistory,legacyOnly:true,at});
   if(!result.stores.length)throw new Error('此範圍沒有可匯出資料；舊 v1 歷史請勾選包含修訂歷史，不會轉換成 v2 答案。');
   monthlyExportPreview={bundle:payload.bundle,basis:JSON.stringify(payload.bundle),key,meta,epoch:syncEpoch,channel,month,typed,at,includeHistory};
@@ -5027,11 +5055,127 @@ function downloadMonthlyFeedbackExport() {
 }
 $('monthly-analysis-dialog').addEventListener('submit',event=>{if(event.target.id==='monthly-feedback-form')void saveMonthlyFeedback(event);});
 $('monthly-analysis-dialog').addEventListener('input',event=>{
-  if(!monthlyFeedbackContext || !event.target.matches('#monthly-feedback-date,#monthly-feedback-notes,[data-feedback-answer]'))return;
-  const ctx=monthlyFeedbackContext;clearTimeout(ctx.timer);ctx.timer=setTimeout(()=>{void flushMonthlyFeedbackDraft().catch(error=>{if($('monthly-feedback-error'))$('monthly-feedback-error').textContent='草稿保存失敗：'+error.message+'；請保留畫面並重試。';});},350);
+  if(!monthlyFeedbackContext || !event.target.matches('#monthly-feedback-date,#monthly-feedback-notes,[data-feedback-answer],[data-dashu-input]'))return;
+  if(monthlyFeedbackContext.plan.format==='dashu.visit/2')updateDashuControls();
+  const ctx=monthlyFeedbackContext;clearTimeout(ctx.timer);if(event.isComposing)return;ctx.timer=setTimeout(()=>{void flushMonthlyFeedbackDraft().catch(error=>{if($('monthly-feedback-error'))$('monthly-feedback-error').textContent='草稿保存失敗：'+error.message+'；請保留畫面並重試。';});},350);
 });
 $('monthly-analysis-dialog').addEventListener('click',event=>{
+  if(monthlyFeedbackContext?.plan.format!=='dashu.visit/2' || monthlyFeedbackContext.readOnly)return;
+  const clear=event.target.closest('[data-dashu-clear]'),unknown=event.target.closest('[data-dashu-unknown]');
+  if(clear)clearDashuAnswer(Number(clear.dataset.dashuClear));
+  if(unknown) {
+    unknown.setAttribute('aria-pressed',String(unknown.getAttribute('aria-pressed')!=='true'));
+    updateDashuControls();
+  }
+  if(clear||unknown)void run(flushMonthlyFeedbackDraft,'monthly-feedback-error');
   if(event.target.closest('[data-feedback-close]'))void run(()=>closeMonthlyFeedback(false),'monthly-feedback-error');
   if(event.target.closest('[data-feedback-discard]'))void run(()=>closeMonthlyFeedback(true),'monthly-feedback-error');
 });
 $('monthly-analysis-dialog').addEventListener('cancel',event=>{if(monthlyFeedbackContext){event.preventDefault();void run(()=>closeMonthlyFeedback(false),'monthly-feedback-error');}});
+
+// Dashu shares the existing modal, encrypted device draft and save guards, but
+// keeps independent answers, append-only saves and its own export contract.
+function dashuStatusText(state) {
+  return !state.history.length?'無回報（不代表未到店）':state.history.some(o=>Object.values(o.data.dashuFeedback.answers).some(a=>a.value!==null))?'已回報 · '+state.history.length+' 次存檔':'回報無有效內容 · '+state.history.length+' 次存檔';
+}
+function dashuFeedbackHTML(item) {
+  const rowIndex=item.assignments.findIndex(m=>m.storeId===item.storeId),state=dashuFeedbackState(payload.bundle,item.id,rowIndex);
+  return `<section class="monthly-feedback"><h4>大樹現場回報 · ${esc(dashuStatusText(state))}</h4><p>存檔次數不代表實際到店次數；未確認是答案，未作答不是零。</p>${state.history.map(op=>{const v=op.data.dashuFeedback,original=monthlyAnalysisSources(payload.bundle).find(s=>s.id===v.analysisId)?.rows[v.rowIndex];return `<details><summary>${esc(v.createdAt)} · 已保存回報</summary>${(original?.questions||[]).map(q=>`<p><strong>${esc(q.text)}</strong>：${esc(v.answers[q.id]?.value??'未作答')}${v.answers[q.id]?.text?` · ${esc(v.answers[q.id].text)}`:''}</p>`).join('')}<p>${esc(v.note)}</p></details>`;}).join('')}${item.current && !state.conflict?`<button type="button" data-feedback-open="${esc(item.id)}" data-feedback-row="${rowIndex}">填寫現場結果／新增一次存檔</button>`:'<p>歷史回報完整保留；來源過期或有分歧時先核對，不套用到其他檔案或題目。</p>'}</section>`;
+}
+function dashuFeedbackInput() {
+  const ctx=monthlyFeedbackContext;
+  return {rawAnswers:ctx.plan.questions.map((q,i)=>({value:q.type==='choice'?(document.querySelector(`input[name="dashu-choice-${i}"]:checked`)?.value??''):$(`dashu-value-${i}`).value,unknown:q.type==='number' && $(`dashu-unknown-${i}`).getAttribute('aria-pressed')==='true',text:q.type==='choice'?$(`dashu-text-${i}`).value:''})),note:$('monthly-feedback-notes').value};
+}
+function parsedDashuInput(plan,input) {
+  const answers={};
+  plan.questions.forEach((q,i)=>{
+    const raw=input.rawAnswers[i];let value=raw.value===''?null:raw.value;
+    if(q.type==='number') {
+      if(raw.unknown)value='未確認';
+      else if(value!==null){if(!/^[0-9]+$/.test(value))throw new Error(`${q.id} 請輸入非負整數，或選未確認；不完整數字不會變成零。`);value=Number(value);}
+    }
+    answers[q.id]={value,...(q.type==='choice' && q.text_on?.includes(value)?{text:raw.text}:{})};
+  });
+  return {answers:dashuFeedbackAnswers(plan.questions,answers),note:input.note};
+}
+function clearDashuAnswer(i) {
+  const q=monthlyFeedbackContext.plan.questions[i];if(!q)return;
+  if(q.type==='choice'){document.querySelectorAll(`input[name="dashu-choice-${i}"]`).forEach(n=>n.checked=false);$(`dashu-text-${i}`).value='';}
+  else {$(`dashu-value-${i}`).value='';if(q.type==='number')$(`dashu-unknown-${i}`).setAttribute('aria-pressed','false');}
+  updateDashuControls();
+}
+function updateDashuControls() {
+  const ctx=monthlyFeedbackContext;if(!ctx || ctx.readOnly)return;
+  ctx.plan.questions.forEach((q,i)=>{
+    if(q.type==='choice') {const value=document.querySelector(`input[name="dashu-choice-${i}"]:checked`)?.value;$(`dashu-text-wrap-${i}`).hidden=!q.text_on?.includes(value);}
+    if(q.type==='number')$(`dashu-value-${i}`).disabled=$(`dashu-unknown-${i}`).getAttribute('aria-pressed')==='true';
+  });
+}
+function openDashuFeedback(analysisId,rowIndex) {
+  const draft=payload.monthlyFeedbackDraft;let plan,readOnly=false;
+  if(draft && (draft.format!=='dashu-feedback-draft-1' || draft.analysisId!==analysisId || draft.rowIndex!==rowIndex))throw new Error('另有未完成回報草稿，請先處理；不覆蓋。');
+  try{plan=prepareDashuFeedback(payload.bundle,analysisId,rowIndex);}catch(error){
+    if(!draft)throw error;
+    const source=monthlyAnalysisSources(payload.bundle).find(s=>s.id===analysisId),match=source?.assignments[rowIndex];if(!match?.storeId)throw error;
+    plan={format:'dashu.visit/2',analysisId,rowIndex,storeId:match.storeId,storeName:match.name,salesMonth:source.period,visitMonth:source.visitMonth,questions:draft.questions};readOnly=true;
+  }
+  if(draft && JSON.stringify(draft.questions)!==JSON.stringify(plan.questions))throw new Error('題目定義已變，草稿保留，不套用到新題。');
+  const values=draft?.rawAnswers||plan.questions.map(()=>({value:'',text:'',unknown:false}));
+  monthlyFeedbackContext={plan,bundle:payload.bundle,key,meta,epoch:syncEpoch,chain:Promise.resolve(),generation:0,timer:null,readOnly};syncScheduler.pause();
+  $('monthly-analysis-dialog').innerHTML=`<h2 id="analysis-title" data-dialog-focus tabindex="-1" autofocus>大樹現場回報 · ${esc(plan.storeName)}</h2><p>銷量 ${esc(plan.salesMonth)} → 拜訪 ${esc(plan.visitMonth)}。每題可不答；每次正式保存另留一筆，不覆蓋舊回報。</p>${readOnly?'<p class="error">來源過期或身分有變，草稿僅供查看／複製／捨棄。</p>':''}<form id="monthly-feedback-form">${plan.questions.map((q,i)=>{
+    const raw=values[i];return `<fieldset><legend>${i+1}. ${esc(q.text)}</legend>${q.type==='choice'?`${q.options.map(v=>`<label class="check"><input data-dashu-input type="radio" name="dashu-choice-${i}" value="${esc(v)}" ${raw.value===v?'checked':''}>${esc(v)}</label>`).join('')}<label id="dashu-text-wrap-${i}" ${q.text_on?.includes(raw.value)?'':'hidden'}>此選項需補充說明（最多200字）<textarea data-dashu-input id="dashu-text-${i}" maxlength="400">${esc(raw.text)}</textarea></label>`:q.type==='number'?`<label>數量${q.unit?`（${esc(q.unit)}）`:''}<input data-dashu-input id="dashu-value-${i}" type="text" inputmode="numeric" value="${esc(raw.value)}"></label><button type="button" data-dashu-unknown id="dashu-unknown-${i}" aria-pressed="${raw.unknown}">未確認</button>`:`<textarea data-dashu-input id="dashu-value-${i}" maxlength="400" placeholder="選填，最多200字">${esc(raw.value)}</textarea>`}<button type="button" data-dashu-clear="${i}">清除，改為未作答</button></fieldset>`;
+  }).join('')}<label>本次回報專用補充（選填，不帶入一般筆記）<textarea id="monthly-feedback-notes" maxlength="20000">${esc(draft?.note||'')}</textarea></label><p id="monthly-feedback-draft-state" role="status">輸入先保存為本機加密草稿；正式保存才同步。</p><p>保存時間不代表到店。最後確認預設不勾選實際拜訪，只有你親自勾選才更新到店狀態。</p><p id="monthly-feedback-error" class="error" role="alert"></p><div class="dialog-footer"><button type="button" data-feedback-close>關閉，保留草稿</button><button type="button" data-feedback-discard>捨棄草稿</button>${readOnly?'':'<button type="submit" class="primary">核對並保存現場回報</button>'}</div></form>`;
+  updateDashuControls();
+  if(readOnly)$('monthly-feedback-form').querySelectorAll('input,textarea,[data-dashu-clear],[data-dashu-unknown]').forEach(n=>{if(n.matches('textarea,input[type="text"]'))n.readOnly=true;else n.disabled=true;});
+  openDialog($('monthly-analysis-dialog'));
+}
+async function saveDashuFeedback(event) {
+  event.preventDefault();await run(async()=>{
+    const ctx=monthlyFeedbackContext;if(ctx?.readOnly)throw new Error('過期草稿不可套用。');
+    assertMonthlyFeedbackCurrent(ctx);await flushMonthlyFeedbackDraft();assertMonthlyFeedbackCurrent(ctx);
+    const raw=dashuFeedbackInput(),input=parsedDashuInput(ctx.plan,raw),answered=Object.values(input.answers).filter(a=>a.value!==null).length;
+    const choice=await confirmStoreSave(ctx.plan.storeId,ctx.plan.storeName,true,`大樹 ${ctx.plan.salesMonth} 銷量期別：已答 ${answered}／${ctx.plan.questions.length} 題。${answered?'':'本次沒有有效答案，仍可保存空回報。'}每次存檔增加一筆，不代表多去一次；未勾選實際拜訪不新增到店證據。`);
+    if(!choice)return;
+    const guard=()=>{assertMonthlyFeedbackCurrent(ctx);if(JSON.stringify(dashuFeedbackInput())!==JSON.stringify(raw) || choice.attendance && attendanceTaipeiDate(Date.now())!==choice.attendance.date)throw new Error('輸入或日期已變，請重新核對；草稿保留。');};guard();
+    const bundle=await applyDashuFeedback(payload.bundle,ctx.plan,input,payload.device,choice.attendance);guard();
+    await persist({...payload,bundle,dirty:true,monthlyFeedbackDraft:null},{guard});
+    clearTimeout(ctx.timer);monthlyFeedbackContext=null;$('monthly-analysis-dialog').close();render();openVisitBrief(ctx.plan.storeId,{preservePosition:true});
+    toast('大樹回報已加密保存，等待 Mac 確認收到；'+(choice.attendance?'已另存人工到店確認。':'未新增到店確認。'));
+  },'monthly-feedback-error');
+}
+var dashuExportPreview=null;
+function openDashuExport() {
+  if(!payload || !key || monthlyFeedbackContext || payload.monthlyFeedbackDraft || document.hidden || pendingLock || updateHolding || syncInProgress)throw new Error('請先保存或處理草稿，並等同步完成。');
+  const sources=monthlyAnalysisSources(payload.bundle).filter(s=>s.format==='dashu.visit/2'),replaced=new Set(sources.flatMap(s=>s.supersedes));
+  // Keep the latest source for each file identity, including old months/files.
+  const choices=sources.filter(s=>!sources.some(other=>other.fileId===s.fileId && other.supersedes.includes(s.id)));
+  if(!choices.length)throw new Error('尚無大樹第二代來源。');
+  analysisImport=null;monthlyExportPreview=null;dashuExportPreview=null;
+  $('monthly-analysis-dialog').innerHTML=`<h2 id="analysis-title" data-dialog-focus tabindex="-1" autofocus>大樹第二代 · 匯出給分析</h2><p>每次存檔完整輸出；空名單回報不代表沒有到店。只包含所選原檔名單、答案與本次回報專用補充，不含一般筆記、人物或待辦。</p><label>選擇銷量期別與原檔（含歷史）<select id="dashu-export-source">${choices.map(s=>`<option value="${esc(s.id)}">${esc(s.period)} · ${esc(s.fileId)}${replaced.has(s.id)?' · 歷史':''} · ${esc(s.at)}</option>`).join('')}</select></label><button type="button" data-dashu-export-preview>產生匯出預覽</button><p id="dashu-export-error" class="error" role="alert"></p><div id="dashu-export-preview"></div><div class="dialog-footer"><button type="button" data-close="monthly-analysis-dialog">關閉</button></div>`;
+  openDialog($('monthly-analysis-dialog'));
+}
+function previewDashuExport() {
+  if(!payload || !key || document.hidden || pendingLock || updateHolding || syncInProgress)throw new Error('請等待資料與工作階段穩定。');
+  const sourceId=$('dashu-export-source').value,result=exportDashuFeedback(payload.bundle,sourceId,{appVersion:APP_VERSION});
+  dashuExportPreview={bundle:payload.bundle,basis:JSON.stringify(payload.bundle),key,meta,epoch:syncEpoch,sourceId,result,text:JSON.stringify(result,null,2)};
+  $('dashu-export-preview').innerHTML=`<h3>${esc(result.period)} · ${result.stores.length} 間</h3><p>${esc(result.source_file_id)}。以下是下載與複製的相同內容；請核對自行輸入的補充文字。</p><details><summary>查看完整回報</summary><pre>${esc(dashuExportPreview.text)}</pre></details><label class="check"><input type="checkbox" id="dashu-export-ack">已核對原檔、月份與文字範圍，確認匯出明文</label><button type="button" data-dashu-export-download>下載 JSON</button><button type="button" data-dashu-export-copy>複製相同 JSON 文字</button><p id="dashu-copy-status" role="status"></p><textarea id="dashu-copy-fallback" readonly hidden aria-label="請手動複製回報 JSON"></textarea>`;
+}
+function assertDashuExportCurrent(ctx) {
+  if(!ctx || dashuExportPreview!==ctx || !payload || payload.bundle!==ctx.bundle || JSON.stringify(payload.bundle)!==ctx.basis || key!==ctx.key || meta!==ctx.meta || syncEpoch!==ctx.epoch || document.hidden || pendingLock || updateHolding || syncInProgress || !$('monthly-analysis-dialog').open || $('dashu-export-source').value!==ctx.sourceId)throw new Error('匯出來源、資料或工作階段已變，請重新預覽。');
+  if(!$('dashu-export-ack')?.checked)throw new Error('請先核對並勾選明文匯出範圍。');
+}
+async function deliverDashuExport(copy) {
+  const ctx=dashuExportPreview;assertDashuExportCurrent(ctx);
+  if(!copy){download(ctx.text,dashuExportFilename(ctx.result),'application/json');toast('已產生下載，請確認實際存妥；未自動傳送。');return;}
+  try{
+    if(!navigator.clipboard?.writeText)throw new Error('clipboard unavailable');
+    await navigator.clipboard.writeText(ctx.text);
+    assertDashuExportCurrent(ctx);$('dashu-copy-status').textContent='已複製與下載完全相同的 JSON，請自行貼上並核對。';
+  }catch(error){
+    assertDashuExportCurrent(ctx);const field=$('dashu-copy-fallback');field.hidden=false;field.value=ctx.text;field.focus();field.select();$('dashu-copy-status').textContent='自動複製未確認成功，請長按下方文字全選複製，或下載 JSON。';
+  }
+}
+$('monthly-analysis-dialog').addEventListener('change',event=>{if(event.target.id==='dashu-export-source'){dashuExportPreview=null;$('dashu-export-preview').innerHTML='';}});
+$('monthly-analysis-dialog').addEventListener('compositionend',event=>{if(monthlyFeedbackContext?.plan.format==='dashu.visit/2' && event.target.matches('[data-dashu-input],#monthly-feedback-notes'))void run(flushMonthlyFeedbackDraft,'monthly-feedback-error');});
+
+$('monthly-analysis-dialog').addEventListener('compositionstart',event=>{if(monthlyFeedbackContext?.plan.format==='dashu.visit/2' && event.target.matches('[data-dashu-input],#monthly-feedback-notes'))clearTimeout(monthlyFeedbackContext.timer);});
