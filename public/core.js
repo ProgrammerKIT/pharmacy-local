@@ -937,6 +937,7 @@ export function validData(type, d) {
   if (d.nearbyCoordinate !== undefined && (type !== 'source' || !validNearbyCoordinate(d.nearbyCoordinate) || Object.keys(d).some(k => !['file','list','blob','batch','rows','headers','encoding','delimiter','nearbyCoordinate'].includes(k)))) return false;
   if (d.manualVisitAttendance !== undefined && !validManualVisitAttendance({ type, data: d, deleted: false, parents: [], at: d.manualVisitAttendance?.at })) return false;
   if(d.peopleAliasReview!==undefined&&(type!=='source'||!validPeopleAliasReview(d.peopleAliasReview)||['peopleReading','peopleRelationshipReview','monthlyAnalysis','monthlyFeedback','csvExclusionEvents','csvExclusionAuditOf'].some(k=>d[k]!==undefined)))return false;
+  if (d.dashuFeedback !== undefined && (type!=='source' || !validDashuFeedback(d.dashuFeedback) || Object.keys(d).some(k=>!['file','list','blob','batch','rows','headers','encoding','delimiter','dashuFeedback'].includes(k)))) return false;
   if (d.monthlyTypedFeedback !== undefined && (type!=='source' || !validMonthlyTypedFeedback(d.monthlyTypedFeedback) || ['analysisStoreCode','monthlyAnalysis','monthlyFeedback','peopleReading','peopleRelationshipReview','peopleAliasReview','manualVisitAttendance'].some(key=>d[key]!==undefined))) return false;
   if (d.analysisStoreCode !== undefined && (type !== 'source' || !validAnalysisStoreCode(d.analysisStoreCode) || ['monthlyAnalysis','monthlyFeedback','peopleReading','peopleRelationshipReview','peopleAliasReview','manualVisitAttendance','csvExclusionEvents'].some(key=>d[key]!==undefined))) return false;
   if (d.monthlyFeedback !== undefined && (type !== 'source' || !validMonthlyFeedback(d.monthlyFeedback) || d.monthlyAnalysis !== undefined || d.peopleReading !== undefined || d.peopleRelationshipReview !== undefined)) return false;
@@ -1141,6 +1142,7 @@ function validateBundleContents(b) {
       if (!prior || prior.entity === source.entity || !prior.data.monthlyAnalysis || prior.data.monthlyAnalysis.channel !== info.channel || prior.data.monthlyAnalysis.visitMonth !== info.visitMonth || prior.data.monthlyAnalysis.supersedes.includes(source.entity)) throw new Error('每月分析修訂鏈不一致。');
     }
     const document = parseMonthlyAnalysisDocument(unb64(b.blobs[data.blob])), rows=document.stores;
+    if(document.format==='dashu.visit/2' && document.period!==info.salesMonth) throw new Error('大樹 period 與銷量期別不一致。');
     if(document.format==='yq-alert-2' && (document.salesMonth!==info.salesMonth || document.visitMonth!==info.visitMonth)) throw new Error('分析原件月份與保存期別不一致。');
     if (rows.length !== info.assignments.length || rows.length !== data.rows || rows.some(row => analysisChannel(row.channel) !== info.channel)) throw new Error('每月分析原文與配對資料不一致。');
     const assigned = new Set();
@@ -1162,6 +1164,7 @@ function validateBundleContents(b) {
   validateAnalysisStoreCodes(b, sourceEntities, seen);
   validateMonthlyFeedbackSources(b, sourceEntities, seen);
   validateMonthlyTypedFeedbackSources(b, sourceEntities, seen);
+  validateDashuFeedbackSources(b, sourceEntities, seen);
   return b;
 }
 export function merge(a, b) {
@@ -2791,6 +2794,7 @@ export function parseMonthlyAnalysisDocument(raw) {
   let root;
   try { root=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw).replace(/^\uFEFF/,'')); }
   catch { analysisInputError('$','不是有效 UTF-8 JSON'); }
+  if(plain(root) && root.format==='dashu.visit/2') return parseDashuAnalysis(root,raw);
   if(plain(root) && root.format==='yq-alert-2') {
     analysisKeys(root,['format','salesMonth','visitMonth','channel','coreChecks','stores'],[],'$');
     for(const key of ['salesMonth','visitMonth']) if(!analysisMonth(root[key])) analysisInputError(`$.${key}`,'需要 YYYY-MM');
@@ -2918,7 +2922,7 @@ function validMonthlyAnalysis(value) {
 export function monthlyAnalysisSources(bundle) {
   return bundle.ops.filter(op => op.type === 'source' && op.data.monthlyAnalysis).map(op => {
     const document=parseMonthlyAnalysisDocument(unb64(bundle.blobs[op.data.blob]));
-    return {...op.data.monthlyAnalysis,id:op.entity,at:op.at,batch:op.data.batch,file:op.data.file,blob:op.data.blob,rows:document.stores,format:document.format,...(document.format==='yq-alert-2'?{coreChecks:document.coreChecks}:{})};
+    return {...op.data.monthlyAnalysis,id:op.entity,at:op.at,batch:op.data.batch,file:op.data.file,blob:op.data.blob,rows:document.stores,format:document.format,...(document.format==='dashu.visit/2'?{fileId:document.file_id,period:document.period}:{}),...(document.format==='yq-alert-2'?{coreChecks:document.coreChecks}:{})};
   });
 }
 function monthlyAnalysisIdentityChanged(store, match, channel) {
@@ -2992,6 +2996,10 @@ export async function prepareMonthlyAnalysis(bundle, files, salesMonth, visitMon
   for (const file of files) {
     const document=parseMonthlyAnalysisDocument(file.raw), rows=document.stores, channel=analysisChannel(rows[0].channel), hash=await hashBytes(file.raw);
     if(document.format==='yq-alert-2' && (document.salesMonth!==salesMonth || document.visitMonth!==visitMonth)) throw new Error('JSON 銷量／拜訪月份與畫面不一致，請重新核對。');
+    if(document.format==='dashu.visit/2') {
+      if(document.period!==salesMonth) throw new Error('大樹 period 與銷量期別不一致，請核對。');
+      assertDashuFileCompatible(sources,document,visitMonth);
+    }
     if (channels.has(channel)) throw new Error('同一批同通路只能有一份檔案。'); channels.add(channel);
     if (sources.some(s => s.blob === hash && s.salesMonth === salesMonth && s.visitMonth === visitMonth)) throw new Error('此期原檔已匯入，不重複新增；若需修正配對請另行核對。');
     result.push({ name: file.name, raw: file.raw, rows, channel, hash, format:document.format, replacing: sources.some(s => s.visitMonth === visitMonth && s.channel === channel), candidates: rows.map(row => monthlyAnalysisCandidates(row, stores)) });
@@ -3015,6 +3023,7 @@ export async function applyMonthlyAnalysis(bundle, plan, selections, device, rep
       if (!candidate || used.has(id)) throw new Error('門市未核對、通路不符或同店重複；尚未寫入。');
       used.add(id); return { storeId:id, head:candidate.heads[0].id, name:candidate.name, address:candidate.address || '' };
     });
+    if(file.format==='dashu.visit/2') assertDashuAssignments(monthlyAnalysisSources(bundle),parseMonthlyAnalysisDocument(file.raw),assignments);
     if(file.format==='yq-alert-2') for(let r=0;r<choices.length;r++) if(choices[r]!=='skip') next=await appendAnalysisStoreCode(next,file.channel,file.rows[r].storeCode,file.candidates[r].find(c=>c.store.id===choices[r]).store,device);
     next.blobs[file.hash] = b64(file.raw);
     const source = revision('source', uuid(), { file:file.name, list:'每月分析 JSON', blob:file.hash, batch, rows:file.rows.length, headers:[], encoding:'UTF-8', delimiter:'', monthlyAnalysis:{ salesMonth:plan.salesMonth, visitMonth:plan.visitMonth, channel:file.channel, supersedes:monthlyAnalysisSources(bundle).filter(s => s.channel === file.channel && s.visitMonth === plan.visitMonth).map(s => s.id), assignments } }, [], device);
@@ -3051,7 +3060,9 @@ function validateMonthlyFeedbackSources(bundle, sources, revisions) {
   const degrees = new Map(), children = new Map(), queue = [];
   for (const [id,op] of events) {
     const value=op.data.monthlyFeedback, {op:analysis,match}=feedbackTarget(sources,value);
-    const rows=parseMonthlyAnalysis(unb64(bundle.blobs[analysis.data.blob]));
+    const document=parseMonthlyAnalysisDocument(unb64(bundle.blobs[analysis.data.blob]));
+    if(document.format==='dashu.visit/2')throw new Error('大樹第二代不可使用舊文字回報。');
+    const rows=document.stores;
     const row=rows[value.rowIndex], head=revisions.get(value.storeHead);
     if (!row || value.answers.length!==row.checkpoints.length || value.answers.some((answer,i)=>answer.question!==row.checkpoints[i])) throw new Error('現場回報題目與原分析版本不符。');
     if (!head || head.type!=='store' || head.entity!==value.storeId || head.deleted || head.data.csvIdentityPending || head.data.mergedInto || head.data.name!==match.name || (head.data.address || '')!==match.address || analysisStoreChannel(head.data)!==analysis.data.monthlyAnalysis.channel) throw new Error('現場回報缺少核對時門市版本。');
@@ -3076,6 +3087,7 @@ export function prepareMonthlyFeedback(bundle, analysisId, rowIndex, month=month
   const sources=new Map(bundle.ops.filter(op=>op.type==='source').map(op=>[op.entity,op]));
   const {analysis,match}=feedbackTarget(sources,{analysisId,rowIndex,storeId:sources.get(analysisId)?.data.monthlyAnalysis?.assignments[rowIndex]?.storeId});
   const item=monthlyAnalysisForStore(bundle,match.storeId,month).find(item=>item.id===analysisId);
+  if(item?.format==='dashu.visit/2')throw new Error('大樹第二代請使用專用題型回報，不使用舊文字表單。');
   if(item?.format==='yq-alert-2')throw new Error('v2 題型回報尚未啟用；第一階段僅提供匯入與唯讀預覽，不使用舊文字表單填答。');
   if(!item?.current || item.needsReview)throw new Error('分析已過期、修訂或門市身分有變；先重新核對，既有回報保留。');
   const store=project(bundle).find(op=>op.type==='store' && op.id===match.storeId),state=monthlyFeedbackState(bundle,analysisId,rowIndex);
@@ -3265,7 +3277,7 @@ export function exportMonthlyFeedback(bundle,channel,visitMonth,{includeHistory=
   const sources=monthlyAnalysisSources(bundle).filter(source=>source.channel===channel && source.visitMonth===visitMonth),replaced=new Set(sources.flatMap(source=>source.supersedes));
   const currentSources=sources.filter(source=>!replaced.has(source.id)),sourceConflict=currentSources.length>1;
   const selected=(includeHistory?sources:currentSources).filter(source=>!legacyOnly || source.format==='yq-alert-1');
-  if(selected.some(source=>source.format==='yq-alert-2'))throw new Error('匯出範圍含 v2 分析，請待新版結構化匯出完成；不以舊格式輸出或遺漏資料。');
+  if(selected.some(source=>source.format!=='yq-alert-1'))throw new Error('匯出範圍含 v2 分析，請待新版結構化匯出完成；不以舊格式輸出或遺漏資料。');
   return {format:'pharmacy-monthly-feedback-export-1',generatedAt:at,channel,visitMonth,includeHistory,sourceConflict,stores:selected.flatMap(source=>source.assignments.flatMap((match,rowIndex)=>{
     if(!match.storeId)return [];
     const state=monthlyFeedbackState(bundle,source.id,rowIndex),display=monthlyAnalysisForStore(bundle,match.storeId,visitMonth).find(item=>item.id===source.id);
@@ -3282,4 +3294,150 @@ export function monthlyAnalysisChangeSummary(bundle, plan, selections) {
     const tips=period.filter(source=>!replaced.has(source.id)),previous=new Set(tips.flatMap(source=>source.assignments.map(match=>match.storeId).filter(Boolean)));
     return {channel:file.channel,previousMonth:latestMonth || null,needsReview:tips.length>1,added:[...ids].filter(id=>!previous.has(id)).length,updated:[...ids].filter(id=>previous.has(id)).length,archived:[...previous].filter(id=>!ids.has(id)).length};
   });
+}
+
+// Great Tree has its own wire contract. Internal sources remain immutable and
+// use the existing encrypted bundle; no visit/person/task is derived from them.
+function parseDashuAnalysis(root, raw) {
+  if(raw[0]===239 && raw[1]===187 && raw[2]===191) analysisInputError('$','大樹 UTF-8 不可含 BOM');
+  analysisKeys(root,['format','channel','period','file_id','issued','stores'],[],'$');
+  if(root.channel!=='大樹') analysisInputError('$.channel','必須為大樹');
+  if(!analysisMonth(root.period)) analysisInputError('$.period','需要 YYYY-MM');
+  analysisInputText(root.file_id,200,'$.file_id',true);
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(root.issued||'') || !Number.isFinite(Date.parse(root.issued+'T00:00:00Z')) || new Date(root.issued+'T00:00:00Z').toISOString().slice(0,10)!==root.issued) analysisInputError('$.issued','需要有效日期');
+  if(!Array.isArray(root.stores) || !root.stores.length || root.stores.length>500) analysisInputError('$.stores','需要 1–500 列');
+  const names=new Set();
+  root.stores.forEach((row,i)=>{
+    const p=`$.stores[${i}]`;
+    analysisKeys(row,['name','channel','reason','checkpoints','questions'],[],p);
+    analysisInputText(row.name,500,p+'.name',true);
+    if(names.has(row.name)) analysisInputError(p+'.name','同檔門市名稱不可重複');
+    names.add(row.name);
+    if(row.channel!=='大樹') analysisInputError(p+'.channel','須與大樹通路一致');
+    analysisInputText(row.reason,50000,p+'.reason');
+    if(!Array.isArray(row.checkpoints) || row.checkpoints.length>100) analysisInputError(p+'.checkpoints','上限100項');
+    row.checkpoints.forEach((v,j)=>analysisInputText(v,20000,`${p}.checkpoints[${j}]`));
+    if(!Array.isArray(row.questions) || row.questions.length<3 || row.questions.length>5) analysisInputError(p+'.questions','需要3–5題');
+    const ids=new Set();
+    row.questions.forEach((q,j)=>{
+      const t=`${p}.questions[${j}]`;
+      if(!['choice','number','text'].includes(q?.type)) analysisInputError(t+'.type','不支援的題型');
+      analysisKeys(q,['id','type','text',...(q.type==='choice'?['options']:[])],q.type==='choice'?['text_on']:q.type==='number'?['unit']:[],t);
+      if(!/^q[1-9][0-9]*$/.test(q.id||'') || q.id.length>30 || ids.has(q.id)) analysisInputError(t+'.id','需要店內唯一 q 題號');
+      ids.add(q.id);analysisInputText(q.text,20000,t+'.text',true);
+      if(q.type==='choice') {
+        if(!Array.isArray(q.options) || q.options.length<2 || q.options.length>8 || new Set(q.options).size!==q.options.length || q.options.at(-1)!=='未確認') analysisInputError(t+'.options','需要2–8個不同選項，最後固定未確認');
+        q.options.forEach((v,k)=>analysisInputText(v,300,`${t}.options[${k}]`,true));
+        if(q.text_on!==undefined && (!Array.isArray(q.text_on) || new Set(q.text_on).size!==q.text_on.length || q.text_on.some(v=>!q.options.includes(v)))) analysisInputError(t+'.text_on','必須是選項中的不重複字串');
+      }
+      if(q.unit!==undefined) analysisInputText(q.unit,100,t+'.unit');
+    });
+  });
+  return root;
+}
+function dashuDefinition(rows) {
+  return JSON.stringify(rows.map(r=>[r.name,r.questions.map(q=>[q.id,q.type,q.text,q.options??null,q.text_on??null,q.unit??null])]).sort((a,b)=>a[0].localeCompare(b[0])));
+}
+function assertDashuFileCompatible(sources, doc, visitMonth) {
+  for(const prior of sources.filter(s=>s.format==='dashu.visit/2' && s.fileId===doc.file_id)) {
+    if(prior.period!==doc.period || prior.visitMonth!==visitMonth || dashuDefinition(prior.rows)!==dashuDefinition(doc.stores)) throw new Error('同一 file_id 的月份、名單或題目定義已改變，請先核對並由分析端提供新的 file_id；不搬用舊答案。');
+  }
+}
+function assertDashuAssignments(sources,doc,assignments) {
+  for(const prior of sources.filter(s=>s.format==='dashu.visit/2' && s.fileId===doc.file_id)) {
+    doc.stores.forEach((row,i)=>{
+      const index=prior.rows.findIndex(r=>r.name===row.name),old=prior.assignments[index],next=assignments[i];
+      if(!old || old.storeId!==next.storeId || old.name!==next.name || old.address!==next.address) throw new Error('同一 file_id 的門市對應已改變，請先核對；不把舊回報轉掛另一門市。');
+    });
+  }
+}
+export function dashuFeedbackAnswers(questions, answers) {
+  if(!plain(answers) || Object.keys(answers).some(id=>!questions.some(q=>q.id===id))) throw new Error('回報含不屬於此來源的題號。');
+  const result={};
+  for(const q of questions) {
+    const a=answers[q.id]??{value:null};
+    if(!plain(a) || !Object.hasOwn(a,'value') || Object.keys(a).some(k=>!['value','text'].includes(k))) throw new Error(`${q.id} 答案格式不符。`);
+    const v=a.value;
+    if(v===null) { if(a.text!==undefined)throw new Error(`${q.id} 未答不能附補充文字。`);result[q.id]={value:null};continue; }
+    if(q.type==='choice' && !q.options.includes(v) || q.type==='number' && v!=='未確認' && !(Number.isSafeInteger(v) && v>=0) || q.type==='text' && !(typeof v==='string' && v.trim() && [...v].length<=200)) throw new Error(`${q.id} 答案不符合題型；數字需非負安全整數或未確認，文字限1–200字。`);
+    const needsText=q.type==='choice' && q.text_on?.includes(v);
+    if(needsText && !(typeof a.text==='string' && a.text.trim() && [...a.text].length<=200)) throw new Error(`${q.id} 此選項必須填1–200字補充。`);
+    if(!needsText && a.text!==undefined)throw new Error(`${q.id} 此答案不可附帶其他文字。`);
+    result[q.id]=needsText?{value:v,text:a.text}:{value:v};
+  }
+  return result;
+}
+function validDashuFeedback(v) {
+  return plain(v) && Object.keys(v).sort().join() === 'analysisId,answers,createdAt,fileId,format,name,note,period,rowIndex,storeHead,storeId'
+    && v.format==='pharmacy-dashu-feedback-1' && ['analysisId','storeId','storeHead'].every(k=>str(v[k],100)&&v[k])
+    && str(v.fileId,200) && !!v.fileId && str(v.name,500) && !!v.name && analysisMonth(v.period)
+    && Number.isSafeInteger(v.rowIndex) && v.rowIndex>=0 && v.rowIndex<500 && attendanceInstant(v.createdAt) && str(v.note,20000) && plain(v.answers);
+}
+function validateDashuFeedbackSources(bundle,sources,revisions) {
+  for(const op of sources.values()) {
+    const v=op.data.dashuFeedback;if(!v)continue;
+    const {op:analysis,match}=feedbackTarget(sources,v),doc=parseMonthlyAnalysisDocument(unb64(bundle.blobs[analysis.data.blob])),row=doc.stores[v.rowIndex],head=revisions.get(v.storeHead);
+    if(doc.format!=='dashu.visit/2' || doc.file_id!==v.fileId || doc.period!==v.period || row.name!==v.name) throw new Error('大樹回報與原分析識別不符。');
+    if(!head || head.type!=='store' || head.entity!==v.storeId || head.deleted || head.data.csvIdentityPending || head.data.mergedInto || head.data.name!==match.name || (head.data.address||'')!==match.address || analysisStoreChannel(head.data)!=='大樹')throw new Error('大樹回報缺少核對時門市版本。');
+    dashuFeedbackAnswers(row.questions,v.answers);
+    if(op.at!==v.createdAt || dec.decode(unb64(bundle.blobs[op.data.blob]))!==JSON.stringify(v)) throw new Error('大樹回報原件與保存內容不符。');
+  }
+}
+export function dashuFeedbackState(bundle,analysisId,rowIndex) {
+  const all=monthlyAnalysisSources(bundle),source=all.find(s=>s.id===analysisId),row=source?.rows[rowIndex];
+  if(source?.format!=='dashu.visit/2' || !row) throw new Error('找不到大樹第二代分析列。');
+  const history=bundle.ops.filter(o=>o.type==='source' && o.data.dashuFeedback?.fileId===source.fileId && o.data.dashuFeedback.name===row.name)
+    .sort((a,b)=>Date.parse(a.at)-Date.parse(b.at)||a.entity.localeCompare(b.entity));
+  let conflict=false;
+  try {
+    const doc={file_id:source.fileId,period:source.period,stores:source.rows};
+    assertDashuFileCompatible(all,doc,source.visitMonth);assertDashuAssignments(all,doc,source.assignments);
+    const related=all.filter(s=>s.format==='dashu.visit/2' && s.fileId===source.fileId),replaced=new Set(related.flatMap(s=>s.supersedes));
+    conflict=related.filter(s=>!replaced.has(s.id)).length!==1;
+  } catch { conflict=true; }
+  return {history,heads:history,current:history.at(-1)||null,conflict};
+}
+export function prepareDashuFeedback(bundle,analysisId,rowIndex,month=monthlyVisitMonth()) {
+  validateBundle(bundle);
+  const all=monthlyAnalysisSources(bundle),source=all.find(s=>s.id===analysisId),match=source?.assignments[rowIndex];
+  if(source?.format!=='dashu.visit/2' || !match?.storeId)throw new Error('請先確認大樹第二代門市對應。');
+  const item=monthlyAnalysisForStore(bundle,match.storeId,month).find(s=>s.id===analysisId);
+  if(!item?.current || item.needsReview)throw new Error('分析過期、來源分歧或門市身分有變，請重新核對；原回報保留。');
+  const doc={file_id:source.fileId,period:source.period,stores:source.rows};
+  assertDashuFileCompatible(all,doc,source.visitMonth);assertDashuAssignments(all,doc,source.assignments);
+  const store=project(bundle).find(r=>r.type==='store' && r.id===match.storeId);
+  return {basis:JSON.stringify(bundle),format:'dashu.visit/2',analysisId,rowIndex,storeId:match.storeId,storeHead:store.heads[0].id,storeName:match.name,fileId:source.fileId,name:source.rows[rowIndex].name,salesMonth:source.period,visitMonth:source.visitMonth,questions:structuredClone(source.rows[rowIndex].questions),state:dashuFeedbackState(bundle,analysisId,rowIndex)};
+}
+export async function applyDashuFeedback(bundle,plan,input,device,attendance,now=new Date().toISOString()) {
+  if(!plan || plan.basis!==JSON.stringify(bundle))throw new Error('回報期間資料已變更，請重新核對；輸入保留。');
+  const fresh=prepareDashuFeedback(bundle,plan.analysisId,plan.rowIndex,monthlyVisitMonth(now));
+  if(JSON.stringify(fresh)!==JSON.stringify(plan))throw new Error('大樹回報來源已變更。');
+  if(!plain(input) || Object.keys(input).sort().join()!=='answers,note' || !str(input.note,20000) || !attendanceInstant(now))throw new Error('大樹回報欄位不符。');
+  const value={format:'pharmacy-dashu-feedback-1',analysisId:fresh.analysisId,rowIndex:fresh.rowIndex,storeId:fresh.storeId,storeHead:fresh.storeHead,fileId:fresh.fileId,name:fresh.name,period:fresh.salesMonth,answers:dashuFeedbackAnswers(fresh.questions,input.answers),note:input.note,createdAt:now};
+  if(attendance!==undefined && (!plain(attendance) || Object.keys(attendance).sort().join()!=='at,date,store' || attendance.store!==fresh.storeId || !attendanceInstant(attendance.at) || Date.parse(attendance.at)>Date.parse(now) || attendance.date!==attendanceTaipeiDate(attendance.at) || attendance.date!==attendanceTaipeiDate(now)))throw new Error('拜訪日期或門市有變，請重新確認。');
+  const next=structuredClone(bundle);
+  const append=async(data,key,file,at)=>{const raw=enc.encode(JSON.stringify(data)),blob=await hashBytes(raw);next.blobs[blob]=b64(raw);const op=revision('source',uuid(),{file,list:file.replace(/\.json$/,''),blob,batch:uuid(),rows:1,headers:[],encoding:'UTF-8',delimiter:'',[key]:data},[],device);op.at=at;next.ops.push(op);};
+  await append(value,'dashuFeedback','大樹現場回報.json',now);
+  if(attendance!==undefined)await append({format:manualAttendanceFormat,...attendance},'manualVisitAttendance','人工拜訪確認.json',attendance.at);
+  return validateBundle(next);
+}
+export function exportDashuFeedback(bundle,analysisId,{appVersion,at=new Date().toISOString()}={}) {
+  validateBundle(bundle);
+  if(!/^\d+\.\d+\.\d+$/.test(appVersion||'') || !attendanceInstant(at))throw new Error('請核對版本與匯出時間。');
+  const all=monthlyAnalysisSources(bundle),source=all.find(s=>s.id===analysisId);
+  if(source?.format!=='dashu.visit/2')throw new Error('請選擇一份大樹第二代原分析檔。');
+  const related=all.filter(s=>s.format==='dashu.visit/2' && s.fileId===source.fileId),replaced=new Set(related.flatMap(s=>s.supersedes));
+  if(related.filter(s=>!replaced.has(s.id)).length!==1)throw new Error('同一 file_id 的來源有並行分歧，請先核對。');
+  const doc={file_id:source.fileId,period:source.period,stores:source.rows};
+  assertDashuFileCompatible(all,doc,source.visitMonth);assertDashuAssignments(all,doc,source.assignments);
+  const stores=new Map(project(bundle).filter(r=>r.type==='store').map(r=>[r.id,r]));
+  return {format:'dashu.visit-report/2',channel:'大樹',period:source.period,source_file_id:source.fileId,exported_at:new Date(at).toISOString(),app_version:appVersion,stores:source.rows.map((row,i)=>{
+    const match=source.assignments[i];
+    if(match.storeId && monthlyAnalysisIdentityChanged(stores.get(match.storeId),match,'大樹'))throw new Error('門市身分已變，請先核對；停止匯出。');
+    const state=dashuFeedbackState(bundle,source.id,i);
+    return {name:row.name,visits:state.history.map(op=>{const v=op.data.dashuFeedback;if(v.storeId!==match.storeId)throw new Error('回報門市與原名單對應不一致。');return {saved_at:new Date(v.createdAt).toISOString(),answers:dashuFeedbackAnswers(row.questions,v.answers),...(v.note?{note:v.note}:{})};})};
+  })};
+}
+export function dashuExportFilename(result) {
+  return `大樹_拜訪回報_${result.period.replace('-','')}_${attendanceTaipeiDate(result.exported_at).replaceAll('-','')}.json`;
 }

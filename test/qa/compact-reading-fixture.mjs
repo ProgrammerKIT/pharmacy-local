@@ -12,6 +12,7 @@ export async function makeFixture(c){
  b=await c.applyMonthlyAnalysis(b,await c.prepareMonthlyAnalysis(b,[{name:'fictional-tree.json',raw}],sales,month),[['saved','pending']],'qa');
  const source=c.monthlyAnalysisSources(b)[0];b=await c.applyMonthlyFeedback(b,c.prepareMonthlyFeedback(b,source.id,0),{visitDate:month+'-01',answers:['已確認陳列位置','0','還在試用，未有新回饋','下次帶產品說明'],notes:'虛構回報備註，僅供展開查看'},'qa');
  const doc=v2Document(c);doc.salesMonth=sales;doc.visitMonth=month;doc.stores[0].name='4321虛構晴川';
+ doc.stores[0].checks.forEach((check,i)=>{check.id=`c.${month}.${doc.stores[0].storeCode}.${i+1}`;});
  b=await c.applyMonthlyAnalysis(b,await c.prepareMonthlyAnalysis(b,[{name:'fictional-youquan.json',raw:new TextEncoder().encode(JSON.stringify(doc))}],sales,month),[['typed']],'qa');
  const typed=c.monthlyAnalysisSources(b).find(s=>s.format==='yq-alert-2'),plan=c.prepareTypedFeedback(b,typed.id,0,'qa-report',month);
  const answers=plan.questions.map(()=>({value:null,otherText:null}));answers[0].value=0;
