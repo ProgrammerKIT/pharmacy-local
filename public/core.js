@@ -1243,6 +1243,48 @@ export function applyVisitTrashAction(bundle, { visitId, action, expectedHeads }
 }
 // Display-only device safety summary. No timestamps, writes, or inferred Mac receipts.
 // drafts includes reminderDrafts; all drafts are device-only, outside the shared bundle.
+export function dataProtectionStatus({ weekly, local, online = true, checked = false, readIssue = null, backupConfiguredHere } = {}) {
+  const formalVersion = weekly?.sourceVersion > 0 ? weekly.sourceVersion : null;
+  const protection = weekly?.protection;
+  const snapshot = protection?.syncSnapshot;
+  const backup = weekly?.lastSuccess;
+  const recovery = protection?.recoveryPackage;
+  const covers = (version, matches = true) => formalVersion !== null && version === formalVersion && matches;
+  const stageMatches = covers(weekly?.stage?.sourceVersion, weekly?.stage?.sourceSha256 === weekly?.sourceSha256);
+  const backupMatches = covers(backup?.sourceVersion, backup?.sourceSha256 === weekly?.sourceSha256);
+  const recoveryMatches = covers(recovery?.version, recovery?.matchesFormal === true);
+  const unsynced = local?.dirty || formalVersion !== null && local?.lastSync && local.serverVersion !== formalVersion;
+  const hint = !local ? '請打開 App 並解鎖，以查看資料與備份狀態。' :
+    !local.paired ? '這台裝置尚未配對。連接 Mac 並同步後可查看狀態。' :
+    readIssue === 'pairing' ? 'Mac 無法確認這台裝置的配對。請開啟連線檢查。' :
+    readIssue === 'maintenance' ? 'Mac 暫時無法提供備份狀態。請等服務恢復後再檢查。' :
+    readIssue === 'response' ? 'Mac 的備份狀態暫時無法核對。請開啟連線檢查。' :
+    !online ? '無法連線到 Mac。請確認 Mac 已開啟、此裝置在線，再同步。' :
+    (unsynced || formalVersion !== null && !local.lastSync) ? '這台裝置與 Mac 的資料有落差。請按「同步」。' :
+    weekly?.status === 'failed' ? '每週備份發生錯誤。請查看下方備份詳情。' :
+    weekly?.status === 'unconfigured' ? '每週新密碼備份尚未設定。請在下方啟用。' :
+    weekly?.config && !backupMatches && !stageMatches && backupConfiguredHere === false ?
+      '請打開已設定每週備份的 App，解鎖、保持前景並完成同步。' :
+    weekly?.config && !backupMatches && !stageMatches ?
+      '請讓已設定每週備份的 App 保持開啟、解鎖並完成同步，好讓 App 準備最新副本。' :
+    weekly?.due && stageMatches ? '最新副本已備妥，等待 Mac 完成本週備份。' :
+    !backupMatches && stageMatches ? '最新加密副本已備妥，等待下次每週備份。' :
+    backupMatches && !recoveryMatches ? '最新資料已完成每週備份，完整復原包仍待整合。' : '';
+  const waiting = checked ? '尚無可核對的紀錄' : '等待 Mac 確認';
+  const coverage = (present, matches) => !present ? waiting :
+    !online ? '上次查到的版本' : matches ? '涵蓋目前正式資料' : '與目前正式資料有落差';
+  return {
+    hint,
+    rows: [
+      { version: formalVersion, at: protection?.formalAt, note: formalVersion ?
+        online ? 'Mac 已收到的正式紀錄' : '上次查到的版本' : waiting },
+      { version: snapshot?.version, at: snapshot?.at, note: coverage(snapshot, covers(snapshot?.version)) },
+      { version: backup?.sourceVersion, at: backup?.at, note: coverage(backup, backupMatches) },
+      { version: recovery?.version, at: recovery?.at, programVersion: recovery?.programVersion, note: coverage(recovery, recoveryMatches) },
+    ],
+  };
+}
+
 export function dataSafetySummary(input = {}) {
   const count = value => Number.isSafeInteger(value) && value > 0 ? value : 0;
   const localState = ['saved', 'saving', 'failed'].includes(input.localState) ? input.localState : 'unknown';

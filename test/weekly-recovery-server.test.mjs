@@ -189,6 +189,17 @@ test('authenticated HTTPS routes reject stale source, config races, revocation a
   assert.equal((await request('/api/recovery-backup/config', 'POST', config)).status, 409);
   const accepted = await request('/api/recovery-backup/stage', 'POST', staged(config.configId, snapshot, backup));
   assert.equal(accepted.status, 200); assert.equal(accepted.body.status, 'success');
+  const saved = accepted.body.lastSuccess;
+  atomic(path.join(directory, 'full-recovery-receipt.json'), {
+    format: 'pharmacy-full-recovery-receipt-1', dataVersion: saved.sourceVersion,
+    programVersion: '1.5.126', completedAt: saved.at, sourceSHA256: saved.sourceSha256, backupSHA256: saved.sha256,
+    privatePath: '/synthetic/private/zip',
+  });
+  const secured = await request('/api/recovery-backup/status');
+  assert.ok(secured.body.protection.formalAt);
+  assert.deepEqual(secured.body.protection.recoveryPackage, {
+    version: 1, at: saved.at, programVersion: '1.5.126', matchesFormal: true,
+  });
   const downloaded = await request(`/api/recovery-backup/file?name=${encodeURIComponent(accepted.body.lastSuccess.name)}`);
   assert.equal(downloaded.status, 200); assert.deepEqual(downloaded.body.envelope, backup); assert.match(downloaded.headers['content-disposition'], /^attachment/);
   assert.equal((await request('/api/recovery-backup/file?name=..%2Fsnapshot.json')).status, 404);

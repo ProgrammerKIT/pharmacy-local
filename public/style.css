@@ -555,3 +555,11 @@ img { max-inline-size:100%; height:auto; }
 .people-reading-person>summary .people-confirmed-memory{color:#175e48;font-weight:600}
 .people-reading-person>summary .people-confirmed-memory strong{font-size:.78rem}
 .people-other-confirmed{padding:10px 12px;border-left:3px solid #8ebca9;margin:12px 0;background:#f5f8f6}.people-other-confirmed .people-confirmed-memory{display:block;line-height:1.65;margin-top:5px;font-size:.9rem}
+
+.data-protection-versions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:12px 0 0}
+.data-protection-versions div{min-width:0;padding:10px 12px;border:1px solid var(--line);border-radius:9px}
+.data-protection-versions dt{font-weight:700}
+.data-protection-versions dd{margin:4px 0 0;overflow-wrap:anywhere;min-height:1.5em}
+.data-protection-versions [data-gap="true"]{border-inline-start:4px solid #b58536}
+.data-protection-action{padding:8px 12px;background:#fff8e9;color:#694700;border-radius:8px}
+@media(max-width:620px){.data-protection-versions{grid-template-columns:1fr}}

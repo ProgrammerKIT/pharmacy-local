@@ -15,6 +15,7 @@ import { entityRule, evidenceKind, sourceTags, groupCSVNotes, storeIdentityPendi
 import { APP_VERSION } from './version.js';
 import { makeVisitAttendance, visitAttendanceEvidence, visitAttendanceForStore, attendanceTaipeiDate } from './core.js';
 import { startUpdates, requestLocal, diagnoseConnection } from './update-client.js';
+import { dataProtectionStatus } from './core.js';
 
 const $ = id => document.getElementById(id);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -557,6 +558,7 @@ let draftTimer = null, draftSaveChain = Promise.resolve(), discardingDraft = fal
 let versionReview = null, resolutionPreview = null;
 let recoveryExportContext = null;
 let weeklyContext = null, weeklyState = null, weeklyRunning = false, weeklyRetryAt = 0;
+let protectionCheck = null, protectionReport = null;
 let coordinatePreview = null, enrichmentPreview = null, backupPreview = null, insightsPreview = null;
 let storeMergePreview = null, storeMergeSetup = null;
 let dayPlanSelectedDate = '', dayPlanContext = null, dayPlanSorting = false, dayPlanViewBasis = '', dayPlanNotice = '', dayPlanUndo = null;
@@ -1190,7 +1192,7 @@ async function openWorkspace() {
   document.body.classList.toggle('privacy-veil', pendingLock);
   try { storagePersistent = await navigator.storage?.persist?.() || false; } catch {}
   restoreTransientResumeState(); renderBackupResult(); await runPeriodicHealthAudit(); clearInterval(autoTimer);
-  autoTimer = setInterval(() => { void insightReviewTick(); void peopleReadingTick(); void peopleBatchTick(); supervisorRelationshipTick(); if (!document.hidden) { monthlyPlanningTick(); refreshMonthlyAlertBadges(); syncScheduler.request('poll'); setTimeout(() => void weeklyTick(), 1500); setTimeout(() => void notePurgeTick(), 3000); } }, 15000);
+  autoTimer = setInterval(() => { void insightReviewTick(); void peopleReadingTick(); void peopleBatchTick(); supervisorRelationshipTick(); if (!document.hidden) { monthlyPlanningTick(); refreshMonthlyAlertBadges(); void refreshProtectionVersions(); syncScheduler.request('poll'); setTimeout(() => void weeklyTick(), 1500); setTimeout(() => void notePurgeTick(), 3000); } }, 15000);
   setTimeout(() => void weeklyTick(), 3000);
   syncScheduler.request('foreground');
   queueInsightScan(); requestNearbyPosition();
@@ -1301,6 +1303,7 @@ function lockNow(reopen = !document.hidden) {
   if(editorContext?.type==='supervisor-inline') void flushSupervisorDraft().catch(()=>{});
   resetInsightScan();
   clearWeeklySetup(); $('weekly-dialog')?.close(); weeklyState = null; if ($('weekly-status')) $('weekly-status').textContent = '解鎖後檢查自動備份狀態。';
+  protectionCheck = null; protectionReport = null;
   clearRecoveryExport();
   $('recovery-export-dialog').close();
   syncScheduler.pause();
@@ -1321,7 +1324,7 @@ function lockNow(reopen = !document.hidden) {
   $('connection-check').hidden = true;
   $('store-reminder-form').reset(); resetReminderOptionGroup('store-reminder-next'); $('store-reminder-existing').replaceChildren(); $('store-reminder-title').textContent = '門市提醒'; $('store-reminder-draft-state').textContent = ''; $('store-reminder-error').textContent = ''; $('reminder-draft-banner').hidden = true; $('reminder-draft-count').textContent = '未完成門市提醒';
   $('editor-form').reset(); $('gate-form').reset(); $('rebuild-connect-form').reset(); $('password').value = ''; $('backup-file').value = '';
-  $('workspace').hidden = true; $('gate').hidden = false;
+  $('workspace').hidden = true; $('gate').hidden = false; renderProtectionVersions();
   if (reopen) { document.body.classList.remove('privacy-veil'); showGate(); }
   $('toast').classList.remove('show'); $('toast').textContent = '';
 }
@@ -1426,6 +1429,7 @@ function bundleSizeMB(bundle) {
 }
 function status() {
   if (!payload) return;
+  renderProtectionVersions();
   const conflicts = records.filter(r => r.conflict).length;
   const pending = pendingSyncSummary();
   const lastSuccess = payload.lastSync ? dateText(payload.lastSync) : '尚未成功同步';
@@ -1466,6 +1470,7 @@ function switchView(view) {
   const primary = view === 'itinerary' ? 'visits' : view === 'regional' ? 'stores' : ['quality', 'csv', 'entities', 'explore', 'trash'].includes(view) ? 'sync' : view;
   document.querySelectorAll('.rail [data-view]').forEach(b => b.classList.toggle('active', b.dataset.view === primary));
   $('page-title').textContent = titles[view]; render();
+  if (view === 'sync') void refreshProtectionVersions();
 }
 function navigate(type, id, remember = true) {
   const r = by(type, id); if (!r) return;
@@ -4093,6 +4098,52 @@ async function assertWeeklyCurrent(ctx) {
   check(); const disk = await readLocal(); check();
   if (!disk || disk.revision !== ctx.revision) throw new Error('另一個視窗更新了資料；下次安全時補做備份。');
 }
+function renderProtectionVersions() {
+  const list = $('data-protection-versions'), action = $('data-protection-action');
+  if (!list || !action) return;
+  const report = pendingLock || document.hidden || !key ? null : protectionReport;
+  const local = pendingLock || document.hidden || !key || !payload ? null :
+    { paired: !!payload.token, dirty: payload.dirty, serverVersion: payload.serverVersion, lastSync: payload.lastSync };
+  const online = navigator.onLine !== false && report?.offline !== true;
+  const model = dataProtectionStatus({ weekly: report?.weekly, local, online,
+    checked: !!report?.weekly, readIssue: report?.readIssue, backupConfiguredHere: report?.configuredHere });
+  const format = at => new Date(at).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei', hourCycle: 'h23' });
+  list.querySelectorAll('dd').forEach((detail, index) => {
+    const row = model.rows[index];
+    const text = [row.version > 0 ? `資料 ${row.version}` : '', row.programVersion ? `程式 v${row.programVersion}` : '',
+      row.at ? format(row.at) + '（台北）' : row.version > 0 ? '時間未記錄' : '', row.note].filter(Boolean).join(' · ');
+    if (detail.textContent !== text) detail.textContent = text;
+    detail.parentElement.dataset.gap = String(row.note === '與目前正式資料有落差');
+  });
+  if (action.textContent !== model.hint) action.textContent = model.hint;
+  action.hidden = !model.hint;
+}
+async function refreshProtectionVersions() {
+  if (activeView !== 'sync' || document.hidden || pendingLock || !key || !payload?.token || protectionCheck) return;
+  const session = { key, meta, token: payload.token };
+  protectionCheck = session;
+  const isCurrent = () => protectionCheck === session && key === session.key && meta === session.meta && payload?.token === session.token;
+  try {
+    const weekly = await api('/api/recovery-backup/status');
+    if (!isCurrent()) return;
+    if (weekly.config && weekly.config.vaultId !== payload.bundle.vaultId) {
+      protectionReport = { weekly: { ...weekly, status: 'unconfigured', config: null, lastSuccess: null, stage: null } };
+      return;
+    }
+    protectionReport = { weekly };
+    if (weekly.config && (weekly.stage?.sourceVersion !== weekly.sourceVersion || weekly.stage?.sourceSha256 !== weekly.sourceSha256)) {
+      try {
+        const config = await readWeeklyRecovery(weekly.config.id);
+        if (isCurrent()) protectionReport.configuredHere = !!config;
+      } catch {}
+    }
+  } catch (error) {
+    if (isCurrent()) protectionReport = { ...protectionReport, offline: true, readIssue: error.code };
+  } finally {
+    if (isCurrent()) { protectionCheck = null; renderProtectionVersions(); }
+  }
+}
+
 function renderWeeklyStatus(state = weeklyState, notice = '') {
   const target = $('weekly-status'); if (!target) return;
   const labels = { unconfigured: '尚未設定', 'waiting-current-copy': '等待最新資料加密，恢復後補做', ready: '已備妥，等待排程', success: '最近排程已成功保存', failed: '備份失敗，會再補做' };
@@ -4552,7 +4603,7 @@ document.addEventListener('click', event => {
   if (b.dataset.candidateStore) { if (singleStoreContext) return toast('請先完成或收起這次拜訪紀錄，再切換門市。'); $('review').close(); return navigate('store', b.dataset.candidateStore); }
   if (b.id === 'data-safety-open') {
     if (inlineTextContext || editorContext || singleStoreContext || reminderContext) return toast('請先完成或收起目前編輯，再查看資料安全狀態。');
-    switchView('sync'); focusReadingSurface($('sync-health-card')); $('sync-health-card').scrollIntoView({ block: 'start' }); return;
+    switchView('sync'); focusReadingSurface($('data-protection-title')); $('data-protection-title').scrollIntoView({ block: 'start' }); return;
   }
   if (b.id === 'conflict-link') return switchView('sync');
   if (['sync-button', 'sync-now'].includes(b.id)) {
