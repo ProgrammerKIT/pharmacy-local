@@ -172,7 +172,45 @@ export function createScheduledRecoveryStore({ dataDir, getSnapshot, now = Date.
     if (digest(bytes) !== record.sha256) throw recoveryError('備份檔案核對失敗，請保留原檔並檢查儲存空間。', 503);
     return bytes;
   };
-  return { status: inspect, configure, stage: acceptStage, tick, download };
+  const recognizesBackup = receipt => state.config && state.records.some(record =>
+    record.configId === state.config.id && record.sourceVersion === receipt.dataVersion &&
+    record.sourceSha256 === receipt.sourceSHA256 && record.sha256 === receipt.backupSHA256);
+  return { status: inspect, configure, stage: acceptStage, tick, download, recognizesBackup };
+}
+
+export function recoveryProtectionMetadata(dataDir, snapshot, weekly, recognizesBackup) {
+  let formalAt = null, syncSnapshot = null, recoveryPackage = null;
+  if (snapshot.envelope) {
+    try { formalAt = fs.statSync(path.join(dataDir, 'snapshot.json')).mtime.toISOString(); } catch {}
+    try {
+      const directory = path.join(dataDir, 'backups');
+      const candidates = fs.readdirSync(directory, { withFileTypes: true }).flatMap(entry => {
+        const match = /^(\d{4}-\d\d-\d\dT\d\d)-(\d\d)-(\d\d)-(\d{3})Z-v(\d+)\.pharmabackup$/.exec(entry.name);
+        if (!entry.isFile() || !match) return [];
+        const version = Number(match[5]), at = `${match[1]}:${match[2]}:${match[3]}.${match[4]}Z`;
+        return Number.isSafeInteger(version) && version > 0 && version <= snapshot.version &&
+          Number.isFinite(Date.parse(at)) && (!snapshot.rebuild || at >= snapshot.rebuild.at) ? [{ version, at }] : [];
+      });
+      syncSnapshot = candidates.sort((a, b) => b.version - a.version || b.at.localeCompare(a.at))[0] ?? null;
+    } catch {}
+    try {
+      // Local automation exports a bounded metadata receipt, never a package or a path to the browser.
+      const file = path.join(dataDir, 'full-recovery-receipt.json');
+      const stat = fs.statSync(file);
+      if (stat.isFile() && stat.size <= 4096 && (stat.mode & 0o077) === 0) {
+        const receipt = JSON.parse(fs.readFileSync(file, 'utf8'));
+        if (receipt.format === 'pharmacy-full-recovery-receipt-1' &&
+            /^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(receipt.programVersion || '') &&
+            Number.isSafeInteger(receipt.dataVersion) && receipt.dataVersion > 0 &&
+            Number.isFinite(Date.parse(receipt.completedAt)) && recognizesBackup(receipt)) {
+          recoveryPackage = { version: receipt.dataVersion, at: receipt.completedAt,
+            programVersion: receipt.programVersion,
+            matchesFormal: receipt.dataVersion === snapshot.version && receipt.sourceSHA256 === weekly.sourceSha256 };
+        }
+      }
+    } catch {}
+  }
+  return { formalAt, syncSnapshot, recoveryPackage };
 }
 export const isLoopback = address => ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(address);
 export function isPrivate(address = '') {
@@ -408,7 +446,10 @@ export function createService({ dataDir = defaultDataDir(), host = '0.0.0.0', po
           if(['1.5.109','1.5.110'].includes(req.headers['x-pharmacy-app'])&&peopleBatch.status(body).round)return send(409,{error:'人物速覽人工裁定保護已補正，請先更新App至v1.5.111或更新版本；原速覽、人工裁定與進度保留。'});
           return send(200,url.pathname.endsWith('/status')?peopleBatch.status(body):url.pathname.endsWith('/stage')?peopleBatch.stage(body):peopleBatch.acknowledge(body));
         }
-        if (url.pathname === '/api/recovery-backup/status' && req.method === 'GET') return send(200, scheduledRecovery.status());
+        if (url.pathname === '/api/recovery-backup/status' && req.method === 'GET') {
+          const weekly = scheduledRecovery.status();
+          return send(200, { ...weekly, protection: recoveryProtectionMetadata(dataDir, snapshot, weekly, scheduledRecovery.recognizesBackup) });
+        }
         if (url.pathname === '/api/recovery-backup/file' && req.method === 'GET') {
           const name = url.searchParams.get('name'), bytes = scheduledRecovery.download(name);
           res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Disposition': `attachment; filename="${name}"` }); return res.end(bytes);
