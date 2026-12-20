@@ -18,7 +18,7 @@ for(const width of [1280,393]){
   const url=new URL(route.request().url());if(url.origin!==origin){external.push(url.origin);return route.abort();}
   if(url.pathname==='/seed')return route.fulfill({contentType:'text/html',body:'<!doctype html><title>Isolated fictional Dashu</title>'});
   if(url.pathname==='/qa-fixture.js')return route.fulfill({contentType:'text/javascript',body:fs.readFileSync(path.join(root,'test/qa/dashu-fixture.mjs'))});
-  const respond=json=>route.fulfill({json,headers:{'X-Pharmacy-Version':'1.5.129'}});
+  const respond=json=>route.fulfill({json,headers:{'X-Pharmacy-Version':'1.5.130'}});
   if(url.pathname==='/api/version')return respond({version:remote.version});
   if(url.pathname==='/api/snapshot'){
     if(route.request().method()==='PUT'){

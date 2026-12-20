@@ -1280,7 +1280,7 @@ export function dataProtectionStatus({ weekly, local, online = true, checked = f
         online ? 'Mac 已收到的正式紀錄' : '上次查到的版本' : waiting },
       { version: snapshot?.version, at: snapshot?.at, note: coverage(snapshot, covers(snapshot?.version)) },
       { version: backup?.sourceVersion, at: backup?.at, note: coverage(backup, backupMatches) },
-      { version: recovery?.version, at: recovery?.at, programVersion: recovery?.programVersion, note: coverage(recovery, recoveryMatches) },
+      { version: recovery?.version, at: recovery?.at, backupSavedAt: recovery?.backupSavedAt, programVersion: recovery?.programVersion, note: coverage(recovery, recoveryMatches) },
     ],
   };
 }

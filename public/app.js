@@ -4140,11 +4140,13 @@ function renderProtectionVersions() {
   const online = navigator.onLine !== false && report?.offline !== true;
   const model = dataProtectionStatus({ weekly: report?.weekly, local, online,
     checked: !!report?.weekly, readIssue: report?.readIssue, backupConfiguredHere: report?.configuredHere });
-  const format = at => new Date(at).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei', hourCycle: 'h23' });
+  // Python receipts may carry microseconds. Keep the standard millisecond form for WebKit.
+  const format = at => new Date(String(at).replace(/(\.\d{3})\d+/, '$1')).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei', hourCycle: 'h23' });
   list.querySelectorAll('dd').forEach((detail, index) => {
     const row = model.rows[index];
     const text = [row.version > 0 ? `資料 ${row.version}` : '', row.programVersion ? `程式 v${row.programVersion}` : '',
-      row.at ? format(row.at) + '（台北）' : row.version > 0 ? '時間未記錄' : '', row.note].filter(Boolean).join(' · ');
+      row.backupSavedAt ? '手動備份 ' + format(row.backupSavedAt) + '（台北）' : '',
+      row.at ? (row.backupSavedAt ? '打包完成 ' : '') + format(row.at) + '（台北）' : row.version > 0 ? '時間未記錄' : '', row.note].filter(Boolean).join(' · ');
     if (detail.textContent !== text) detail.textContent = text;
     detail.parentElement.dataset.gap = String(row.note === '與目前正式資料有落差');
   });
