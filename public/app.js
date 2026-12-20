@@ -4514,12 +4514,12 @@ document.addEventListener('click', event => {
   if (b.hasAttribute('data-feedback-resume')) return run(()=>openMonthlyFeedback(payload.monthlyFeedbackDraft.analysisId,payload.monthlyFeedbackDraft.rowIndex));
   if (b.hasAttribute('data-feedback-open')) return run(()=>openMonthlyFeedback(b.dataset.feedbackOpen,Number(b.dataset.feedbackRow)));
   if (b.hasAttribute('data-dashu-export-open')) return run(openDashuExport);
-  if (b.hasAttribute('data-dashu-export-preview')) return run(previewDashuExport,'dashu-export-error');
-  if (b.hasAttribute('data-dashu-export-download')) return run(()=>deliverDashuExport(false),'dashu-export-error');
-  if (b.hasAttribute('data-dashu-export-copy')) return run(()=>deliverDashuExport(true),'dashu-export-error');
+  if (b.hasAttribute('data-dashu-export-preview')) return run(()=>checkedReportExport(true,'preview'),'dashu-export-error');
+  if (b.hasAttribute('data-dashu-export-download')) return run(()=>checkedReportExport(true,'download'),'dashu-export-error');
+  if (b.hasAttribute('data-dashu-export-copy')) return run(()=>checkedReportExport(true,'copy'),'dashu-export-error');
   if (b.hasAttribute('data-feedback-export-open')) return run(openMonthlyFeedbackExport);
-  if (b.hasAttribute('data-feedback-export-preview')) return run(previewMonthlyFeedbackExport,'feedback-export-error');
-  if (b.hasAttribute('data-feedback-export-download')) return run(monthlyExportPreview?downloadReviewedMonthlyFeedbackExport:downloadMonthlyFeedbackExport,'feedback-export-error');
+  if (b.hasAttribute('data-feedback-export-preview')) return run(()=>checkedReportExport(false,'preview'),'feedback-export-error');
+  if (b.hasAttribute('data-feedback-export-download')) return run(()=>checkedReportExport(false,'download'),'feedback-export-error');
   if (b.hasAttribute('data-analysis-code-revoke')) return run(()=>openRemoveAnalysisStoreCode(b));
   if (b.hasAttribute('data-analysis-code-revoke-save')) return run(saveRemoveAnalysisStoreCode,'analysis-error');
   if (b.hasAttribute('data-analysis-open')) return run(openAnalysisImport, 'monthly-visit-notice');
@@ -5013,7 +5013,7 @@ async function saveAnalysisImport() {
 }
 
 $('monthly-analysis-dialog').addEventListener('close',()=>{analysisImport=null;analysisCodeRevocation=null;monthlyExportPreview=null;dashuExportPreview=null;});
-$('monthly-analysis-dialog').addEventListener('change', event=>{ if(event.target.matches('#feedback-export-channel,#feedback-export-month,#feedback-export-format,#feedback-export-history')){monthlyExportPreview=null;if($('feedback-export-preview'))$('feedback-export-preview').innerHTML='';} if(event.target.matches('[data-yq-export-note]') && $('feedback-export-ack'))$('feedback-export-ack').checked=false; if(event.target.matches('[data-analysis-choice]') && analysisImport){delete analysisImport.finalChoices;$('analysis-final').innerHTML='';} if(event.target.matches('#analysis-files,#analysis-sales,#analysis-visit')){analysisImport=null;$('analysis-matches').innerHTML='';if(event.target.id==='analysis-files')void run(prefillAnalysisMonths,'analysis-error');} });
+$('monthly-analysis-dialog').addEventListener('change', event=>{ if(event.target.matches('#feedback-export-channel,#feedback-export-month,#feedback-export-format,#feedback-export-history')){monthlyExportPreview=null;if($('feedback-export-preview'))$('feedback-export-preview').innerHTML='';if($('feedback-export-check'))$('feedback-export-check').textContent='範圍已變更，請重新預覽。';} if(event.target.matches('[data-yq-export-note]') && $('feedback-export-ack'))$('feedback-export-ack').checked=false; if(event.target.matches('[data-analysis-choice]') && analysisImport){delete analysisImport.finalChoices;$('analysis-final').innerHTML='';} if(event.target.matches('#analysis-files,#analysis-sales,#analysis-visit')){analysisImport=null;$('analysis-matches').innerHTML='';if(event.target.id==='analysis-files')void run(prefillAnalysisMonths,'analysis-error');} });
 
 $('review').addEventListener('click',event=>{
  const clear=event.target.closest?.('[data-typed-clear]');if(clear && singleStoreContext?.typedPlan && !singleStoreContext.typedReadOnly){const i=Number(clear.dataset.typedClear),field=$(`typed-value-${i}`);if(field)field.value='';for(const radio of document.querySelectorAll(`input[name="typed-choice-${i}"]`))radio.checked=false;if(singleStoreContext.typedPlan.questions[i]?.id==='core.push_sku')$('typed-other').value='';scheduleVisitDraftSave();return;}
@@ -5104,10 +5104,105 @@ async function saveMonthlyFeedback(event) {
     clearTimeout(ctx.timer);monthlyFeedbackContext=null;$('monthly-analysis-dialog').close();render();openVisitBrief(ctx.plan.storeId,{preservePosition:true});toast(choice.attendance?'現場回報已加密保存；已確認今天拜訪，最近拜訪與本月已訪狀態已更新。':'現場回報已加密保存；未勾選實際拜訪，最近拜訪與每月已訪狀態未更改。');
   },'monthly-feedback-error');
 }
+function dashuOptions(choices,replaced){return choices.map(s=>`<option value="${esc(s.id)}">${esc(s.period)} · ${esc(s.fileId)}${replaced.has(s.id)?' · 歷史':''} · ${esc(s.at)}</option>`).join('');}
+// A preview is consent for one synchronized revision only. Keep the contract
+// serializers independent of transport, including legacy You Chuan exports.
+async function checkedReportExport(dashu, action) {
+  const prefix=dashu?'dashu':'feedback';
+  const panel=$(prefix+'-export-preview'), dialog=$('monthly-analysis-dialog');
+  const notice=$(prefix+'-export-check');
+  const preview=()=>dashu?dashuExportPreview:monthlyExportPreview;
+  const clear=()=>{
+    if($(prefix+'-export-preview')!==panel)return;
+    if(dashu)dashuExportPreview=null;else monthlyExportPreview=null;
+    panel.replaceChildren();
+  };
+  const original=preview(), session=syncSession();
+  const scope=()=>dashu?$('dashu-export-source')?.value:JSON.stringify([
+    $('feedback-export-channel')?.value,$('feedback-export-month')?.value,
+    $('feedback-export-format')?.value,$('feedback-export-history')?.checked]);
+  const selected=scope(), before=payload?.serverVersion;
+  const guard=()=>{
+    assertSyncSession(session);
+    if(!dialog.open || $(prefix+'-export-preview')!==panel || scope()!==selected ||
+       autoFetching || syncInProgress || weeklyRunning || peopleBatchRunning || monthlyFeedbackContext || payload.monthlyFeedbackDraft)
+      throw new Error('畫面或同步狀態已變，請重新預覽。');
+  };
+  const check=async()=>{
+    guard();
+    const rev=localRevision;
+    const disk=await readLocal();
+    guard();
+    if(!disk || disk.revision!==rev || rev!==localRevision)
+      throw new Error('其他視窗已更新本機資料，請重新開啟 App 後再預覽。');
+    const info=await api('/api/version');
+    guard();
+    if(!Number.isSafeInteger(info?.version)||info.version<1||rev!==localRevision)
+      throw new Error('無法核實資料版本，請重新預覽。');
+    return info.version;
+  };
+  const delivering=action!=='preview';
+  if(delivering && (!original || !$(prefix+'-export-ack')?.checked))
+    throw new Error('請先重新預覽並勾選確認。');
+  notice.textContent='正在核對本機與 Mac 資料版本…';
+  try {
+    if(!payload?.token || !key || !meta)throw new Error('請先解鎖並連線到已配對的 Mac。');
+    if(!delivering)clear();
+    let remote=await check();
+    const needsSync=payload.dirty || remote!==payload.serverVersion;
+    if(needsSync){
+      clear();
+      notice.textContent='版本有落差或本機有待傳資料，正在同步…';
+      await synchronize();
+      remote=await check();
+      if(payload.dirty || remote!==payload.serverVersion)
+        throw new Error('同步後 Mac 又有新資料，請重新預覽。');
+    }
+    guard();
+    const refresh=needsSync || !delivering || original!==preview() ||
+      original?.verifiedVersion!==remote || original?.verifiedRevision!==localRevision;
+    if(refresh){
+      clear();
+      if(dashu){
+        const sources=monthlyAnalysisSources(payload.bundle).filter(s=>s.format==='dashu.visit/2');
+        const choices=sources.filter(s=>!sources.some(t=>t.fileId===s.fileId&&t.supersedes.includes(s.id)));
+        const replaced=new Set(sources.flatMap(s=>s.supersedes));
+        const select=$('dashu-export-source');
+        select.innerHTML=dashuOptions(choices,replaced);
+        select.value=selected;
+        if(!choices.some(s=>s.id===selected))
+          throw new Error('大樹原檔已修訂，請重新選擇來源並預覽。');
+        previewDashuExport();
+      }else previewMonthlyFeedbackExport();
+      const ctx=preview();
+      ctx.verifiedVersion=remote;ctx.verifiedRevision=localRevision;
+      $(prefix+'-export-ack').checked=false;
+      // Do not restore prior consent for free text after any automatic refresh.
+      if(!dashu && (needsSync || delivering))
+        for(const el of panel.querySelectorAll('[data-yq-export-note]'))el.checked=false;
+      const rows=ctx.rows;
+      const answered=rows.filter(s=>(s.visits??s.reports??s.feedback)?.length).length;
+      const changed=needsSync||delivering;
+      notice.textContent=(changed?`已更新預覽（原本機 ${before??'未知'}），請重新核對並勾選。${!dashu&&ctx.typed?'連結筆記已取消勾選。':''} `:'')+
+        `本機 ${payload.serverVersion} · Mac ${remote}，版本一致。共 ${rows.length} 間，已保存回報 ${answered} 間，無回報 ${rows.length-answered} 間。其他裝置尚未同步的內容及草稿不包含在內。`;
+      if(changed)notice.scrollIntoView({block:'nearest'});
+      return;
+    }
+    notice.textContent=`已再次核對本機與 Mac 版本 ${remote}。僅包含已同步的正式資料。`;
+  }catch(error){
+    clear();
+    notice.textContent='未完成核對，已停止匯出。請確認網路及 Mac 連線，重新預覽。';
+    throw error;
+  }
+  // No await between the final guards and invoking download/clipboard.
+  if(dashu)return deliverDashuExport(action==='copy');
+  downloadReviewedMonthlyFeedbackExport();
+}
+
 function openMonthlyFeedbackExport() {
   assertMonthlyVisitIdle();monthlyExportPreview=null;
   const month=monthlyVisitSelectedMonth || monthlyVisitMonth(),sources=monthlyAnalysisSources(payload.bundle),replaced=new Set(sources.flatMap(s=>s.supersedes)),hasV2=sources.some(s=>s.channel==='佑全' && s.visitMonth===month && s.format==='yq-alert-2' && !replaced.has(s.id));
-  $('monthly-analysis-dialog').innerHTML=`<h2 id="analysis-title" data-dialog-focus tabindex="-1" autofocus>匯出給分析</h2><p>先逐店預覽；佑全 v2 可逐筆勾除直接連結的自由筆記。明文檔只由你自行下載及交給分析端，不自動傳送。</p><label>通路<select id="feedback-export-channel"><option>佑全</option></select></label><label>建議拜訪月份<input type="month" id="feedback-export-month" value="${esc(month)}"></label><label>輸出格式<select id="feedback-export-format"><option value="legacy" ${!hasV2?'selected':''}>既有 v1 回報（保留原格式）</option><option value="typed" ${hasV2?'selected':''}>佑全 v2 結構化回報（yq-report-1）</option></select></label><label class="check"><input type="checkbox" id="feedback-export-history">既有 v1 格式：包含此期被接替的 v1 分析與回報歷史</label><p class="muted">v2 自動包含全部訪次及引用的舊來源；每次回報只取其已保存最新修訂，舊修訂仍留在 App。v1 需另外使用原格式匯出，不猜轉舊答案。</p><p id="feedback-export-error" class="error" role="alert"></p><button type="button" data-feedback-export-preview>產生匯出預覽</button><div id="feedback-export-preview"></div><div class="dialog-footer"><button type="button" data-close="monthly-analysis-dialog">取消，不下載</button></div>`;
+  $('monthly-analysis-dialog').innerHTML=`<h2 id="analysis-title" data-dialog-focus tabindex="-1" autofocus>匯出給分析</h2><p>先逐店預覽；佑全 v2 可逐筆勾除直接連結的自由筆記。明文檔只由你自行下載及交給分析端，不自動傳送。</p><label>通路<select id="feedback-export-channel"><option>佑全</option></select></label><label>建議拜訪月份<input type="month" id="feedback-export-month" value="${esc(month)}"></label><label>輸出格式<select id="feedback-export-format"><option value="legacy" ${!hasV2?'selected':''}>既有 v1 回報（保留原格式）</option><option value="typed" ${hasV2?'selected':''}>佑全 v2 結構化回報（yq-report-1）</option></select></label><label class="check"><input type="checkbox" id="feedback-export-history">既有 v1 格式：包含此期被接替的 v1 分析與回報歷史</label><p class="muted">v2 自動包含全部訪次及引用的舊來源；每次回報只取其已保存最新修訂，舊修訂仍留在 App。v1 需另外使用原格式匯出，不猜轉舊答案。</p><p id="feedback-export-error" class="error" role="alert"></p><button type="button" data-feedback-export-preview>產生匯出預覽</button><p class="notice" role="status" id="feedback-export-check">請先讓其他裝置同步，預覽及匯出前會核對 Mac 資料版本。</p><div id="feedback-export-preview"></div><div class="dialog-footer"><button type="button" data-close="monthly-analysis-dialog">取消，不下載</button></div>`;
   openDialog($('monthly-analysis-dialog'));
 }
 let monthlyExportPreview=null;
@@ -5116,7 +5211,8 @@ function previewMonthlyFeedbackExport() {
   if(channel==='大樹')throw new Error('大樹請使用第二代匯出入口。');
   const result=typed?exportTypedFeedback(payload.bundle,channel,month,{appVersion:APP_VERSION,at}):exportMonthlyFeedback(payload.bundle,channel,month,{includeHistory,legacyOnly:true,at});
   if(!result.stores.length)throw new Error('此範圍沒有可匯出資料；舊 v1 歷史請勾選包含修訂歷史，不會轉換成 v2 答案。');
-  monthlyExportPreview={bundle:payload.bundle,basis:JSON.stringify(payload.bundle),key,meta,epoch:syncEpoch,channel,month,typed,at,includeHistory};
+  if(result.sourceConflict || result.stores.some(s=>s.status==='conflicting-feedback'))throw new Error('來源或回報有分歧，請先核對。');
+  monthlyExportPreview={rows:result.stores,bundle:payload.bundle,basis:JSON.stringify(payload.bundle),key,meta,epoch:syncEpoch,channel,month,typed,at,includeHistory};
   const labels={unmapped:'未對照／本期略過',not_visited:'無本期已保存拜訪證據（不代表確定沒去）',visited_no_report:'有本期紀錄、尚無結構化回報',reported:'已回報'};
   $('feedback-export-preview').innerHTML=`<h3>匯出前預覽 · 尚未下載</h3><p>${esc(result.channel)}／${esc(result.visitMonth)} · ${result.stores.length} 間。只含此裝置已正式保存且可見資料；草稿及其他裝置尚未同步資料不在內。筆記日期未知時不推定期別。</p>${typed?`<p>每筆回報標明原分析來源版本，包含它實際引用的舊來源。下方自由筆記只取回報連結當時的精確版本，可能含你自行書寫的人名或聯絡資訊，請逐筆預覽勾除。</p>${result.analysisSources.map(s=>`<details><summary>來源 ${esc(s.file)}</summary><p>${esc(s.sourceId)} · SHA256 ${esc(s.blob)}</p></details>`).join('')}${result.stores.map(store=>`<article class="analysis-card"><h4>${esc(store.storeCode)} ${esc(store.appStoreName||store.analysisName)}</h4><p>${esc(labels[store.status])}</p>${store.reports.map(report=>`<section><p>回報 ${esc(report.reportId)} · 版本 ${esc(report.revisionId)}<br>分析來源 ${esc(report.sourceId)}<br>實際拜訪日：${esc(report.attendanceDate||'未確認')} · 筆記日期：${esc(report.noteDate||'未提供')}</p>${Object.entries(report.answers).map(([id,answer])=>`<p>${esc(answer.question||YQ_CORE_CHECKS.find(q=>q.id===id)?.label||id)}：${esc(answer.value===null?'未作答':answer.value)}${answer.otherText?` · ${esc(answer.otherText)}`:''}</p>`).join('')}${report.note.included?`<label class="check"><input type="checkbox" data-yq-export-note="${esc(report.reportId)}" checked>匯出這筆回報連結的自由筆記及下次跟進</label><details><summary>預覽將附上的人工文字</summary><pre>${esc(report.note.text)}</pre><p>下次跟進：${esc(report.note.next)}</p></details>`:'<p>沒有可匯出的連結筆記，或該筆記已刪除／有分歧；不附文字。</p>'}</section>`).join('')||'<p>本期沒有結構化回報。</p>'}</article>`).join('')}`:`<p>維持既有 v1 匯出；不包含一般拜訪筆記，亦不把 v2 回報轉成舊文字格式。</p><details><summary>查看完整匯出內容</summary><pre>${esc(JSON.stringify(result,null,2))}</pre></details>`}<label class="check"><input type="checkbox" id="feedback-export-ack">我已核對通路、月份、來源版本與文字範圍，確認下載明文 JSON（不會自動上傳）</label><button type="button" data-feedback-export-download>確認範圍並下載 JSON</button>`;
 }
@@ -5235,13 +5331,13 @@ function openDashuExport() {
   const choices=sources.filter(s=>!sources.some(other=>other.fileId===s.fileId && other.supersedes.includes(s.id)));
   if(!choices.length)throw new Error('尚無大樹第二代來源。');
   analysisImport=null;monthlyExportPreview=null;dashuExportPreview=null;
-  $('monthly-analysis-dialog').innerHTML=`<h2 id="analysis-title" data-dialog-focus tabindex="-1" autofocus>大樹第二代 · 匯出給分析</h2><p>每次存檔完整輸出；空名單回報不代表沒有到店。只包含所選原檔名單、答案與本次回報專用補充，不含一般筆記、人物或待辦。</p><label>選擇銷量期別與原檔（含歷史）<select id="dashu-export-source">${choices.map(s=>`<option value="${esc(s.id)}">${esc(s.period)} · ${esc(s.fileId)}${replaced.has(s.id)?' · 歷史':''} · ${esc(s.at)}</option>`).join('')}</select></label><button type="button" data-dashu-export-preview>產生匯出預覽</button><p id="dashu-export-error" class="error" role="alert"></p><div id="dashu-export-preview"></div><div class="dialog-footer"><button type="button" data-close="monthly-analysis-dialog">關閉</button></div>`;
+  $('monthly-analysis-dialog').innerHTML=`<h2 id="analysis-title" data-dialog-focus tabindex="-1" autofocus>大樹第二代 · 匯出給分析</h2><p>每次存檔完整輸出；空名單回報不代表沒有到店。只包含所選原檔名單、答案與本次回報專用補充，不含一般筆記、人物或待辦。</p><label>選擇銷量期別與原檔（含歷史）<select id="dashu-export-source">${dashuOptions(choices,replaced)}</select></label><button type="button" data-dashu-export-preview>產生匯出預覽</button><p id="dashu-export-error" class="error" role="alert"></p><p class="notice" role="status" id="dashu-export-check">請先讓其他裝置同步，預覽及匯出前會核對 Mac 資料版本。</p><div id="dashu-export-preview"></div><div class="dialog-footer"><button type="button" data-close="monthly-analysis-dialog">關閉</button></div>`;
   openDialog($('monthly-analysis-dialog'));
 }
 function previewDashuExport() {
   if(!payload || !key || document.hidden || pendingLock || updateHolding || syncInProgress)throw new Error('請等待資料與工作階段穩定。');
   const sourceId=$('dashu-export-source').value,result=exportDashuFeedback(payload.bundle,sourceId,{appVersion:APP_VERSION});
-  dashuExportPreview={bundle:payload.bundle,basis:JSON.stringify(payload.bundle),key,meta,epoch:syncEpoch,sourceId,result,text:JSON.stringify(result,null,2)};
+  dashuExportPreview={rows:result.stores,bundle:payload.bundle,basis:JSON.stringify(payload.bundle),key,meta,epoch:syncEpoch,sourceId,result,text:JSON.stringify(result,null,2)};
   $('dashu-export-preview').innerHTML=`<h3>${esc(result.period)} · ${result.stores.length} 間</h3><p>${esc(result.source_file_id)}。以下是下載與複製的相同內容；請核對自行輸入的補充文字。</p><details><summary>查看完整回報</summary><pre>${esc(dashuExportPreview.text)}</pre></details><label class="check"><input type="checkbox" id="dashu-export-ack">已核對原檔、月份與文字範圍，確認匯出明文</label><button type="button" data-dashu-export-download>下載 JSON</button><button type="button" data-dashu-export-copy>複製相同 JSON 文字</button><p id="dashu-copy-status" role="status"></p><textarea id="dashu-copy-fallback" readonly hidden aria-label="請手動複製回報 JSON"></textarea>`;
 }
 function assertDashuExportCurrent(ctx) {
@@ -5259,7 +5355,7 @@ async function deliverDashuExport(copy) {
     assertDashuExportCurrent(ctx);const field=$('dashu-copy-fallback');field.hidden=false;field.value=ctx.text;field.focus();field.select();$('dashu-copy-status').textContent='自動複製未確認成功，請長按下方文字全選複製，或下載 JSON。';
   }
 }
-$('monthly-analysis-dialog').addEventListener('change',event=>{if(event.target.id==='dashu-export-source'){dashuExportPreview=null;$('dashu-export-preview').innerHTML='';}});
+$('monthly-analysis-dialog').addEventListener('change',event=>{if(event.target.id==='dashu-export-source'){dashuExportPreview=null;$('dashu-export-preview').innerHTML='';if($('dashu-export-check'))$('dashu-export-check').textContent='範圍已變更，請重新預覽。';}});
 $('monthly-analysis-dialog').addEventListener('compositionend',event=>{if(monthlyFeedbackContext?.plan.format==='dashu.visit/2' && event.target.matches('[data-dashu-input],#monthly-feedback-notes'))void run(flushMonthlyFeedbackDraft,'monthly-feedback-error');});
 
 $('monthly-analysis-dialog').addEventListener('compositionstart',event=>{if(monthlyFeedbackContext?.plan.format==='dashu.visit/2' && event.target.matches('[data-dashu-input],#monthly-feedback-notes'))clearTimeout(monthlyFeedbackContext.timer);});
