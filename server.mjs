@@ -62,6 +62,50 @@ export function durableRecoveryAtomic(file, value) {
     const dir = fs.openSync(path.dirname(file), 'r'); try { fs.fsyncSync(dir); } finally { fs.closeSync(dir); }
   } finally { if (fd !== undefined) fs.closeSync(fd); if (fs.existsSync(temp)) fs.unlinkSync(temp); }
 }
+// A manual package can outlive the prepared copy. Use the local publisher's
+// completed readback record, never the presence of a stage or a path from JSON.
+function manualPackageEvidence(dataDir, receipt, stageFile, config, snapshot) {
+  const root = path.join(path.dirname(dataDir), 'PharmacyWeeklyRecovery');
+  const runs = path.join(root, 'runs'), packages = path.join(root, 'packages');
+  const privateEntry = (file, directory = false) => {
+    const st = fs.lstatSync(file);
+    return (directory ? st.isDirectory() : st.isFile()) && !(st.mode & 0o077) &&
+      (typeof process.getuid !== 'function' || st.uid === process.getuid());
+  };
+  const small = (file, limit) => {
+    if (!privateEntry(file) || fs.statSync(file).size > limit) throw Error('invalid local evidence');
+    return fs.readFileSync(file, 'utf8');
+  };
+  const sha = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+  if (!sha(receipt.sourceSHA256) || !sha(receipt.backupSHA256) ||
+      receipt.dataVersion > snapshot.version || !privateEntry(root, true) ||
+      !privateEntry(runs, true) || !privateEntry(packages, true)) return null;
+  const suffix = '_v' + receipt.programVersion + '_data' + receipt.dataVersion + '_full-recovery_';
+  for (const name of fs.readdirSync(runs)) {
+    if (!/^\d{14}$/.test(name.slice(0, 14)) || name.slice(14, -8) !== suffix ||
+        !/^[a-f0-9]{8}$/.test(name.slice(-8))) continue;
+    try {
+      const dir = path.join(runs, name), zip = path.join(packages, name + '.zip');
+      if (!privateEntry(dir, true)) continue;
+      const result = JSON.parse(small(path.join(dir, 'result.json'), 16384)), proof = result.finalPreflight;
+      if (result.manual !== true || result.success !== true || result.zipReadbackVerified !== true ||
+          result.publishedAt !== receipt.completedAt || result.dataVersion !== receipt.dataVersion ||
+          result.programVersion !== receipt.programVersion || proof?.eligible !== true ||
+          proof.signatureAndRuntimeVerified !== true || proof.programVersion !== result.programVersion ||
+          proof.dataVersion !== result.dataVersion || proof.backupVersion !== result.dataVersion ||
+          proof.backupOrigin !== 'app-prepared-current-encrypted-copy' || proof.backupFile !== stageFile ||
+          proof.sourceSHA256 !== receipt.sourceSHA256 || proof.backupSHA256 !== receipt.backupSHA256 ||
+          proof.backupSavedAt !== result.backupSavedAt || typeof result.backupSavedAt !== 'string' ||
+          !(Date.parse(result.backupSavedAt) >= Date.parse(config.createdAt) &&
+            Date.parse(result.backupSavedAt) <= Date.parse(result.publishedAt)) ||
+          !sha(result.zipSHA256) || result.zip !== zip || !privateEntry(zip) || !fs.statSync(zip).size ||
+          small(zip + '.sha256', 512).trim() !== result.zipSHA256 + '  ' + name + '.zip') continue;
+      return { backupSavedAt: result.backupSavedAt };
+    } catch { /* A failed or incomplete run is not a completed package. */ }
+  }
+  return null;
+}
+
 export function createScheduledRecoveryStore({ dataDir, getSnapshot, now = Date.now, write = durableRecoveryAtomic } = {}) {
   const directory = path.join(dataDir, 'scheduled-recovery-backups'), stateFile = path.join(directory, 'state.json');
   let state = { format: 'pharmacy-scheduled-recovery-1', config: null, records: [], lastSuccess: null, lastError: null }, stage = null, startupFailure = false, transientError = null;
@@ -172,9 +216,17 @@ export function createScheduledRecoveryStore({ dataDir, getSnapshot, now = Date.
     if (digest(bytes) !== record.sha256) throw recoveryError('備份檔案核對失敗，請保留原檔並檢查儲存空間。', 503);
     return bytes;
   };
-  const recognizesBackup = receipt => state.config && state.records.some(record =>
-    record.configId === state.config.id && record.sourceVersion === receipt.dataVersion &&
-    record.sourceSha256 === receipt.sourceSHA256 && record.sha256 === receipt.backupSHA256);
+  const recognizesBackup = receipt => {
+    const snapshot = getSnapshot();
+    if (!state.config || snapshot?.envelope?.vaultId !== state.config.vaultId) return false;
+    try {
+      const manual = manualPackageEvidence(dataDir, receipt, stagePath(), state.config, snapshot);
+      if (manual) return manual;
+    } catch { /* Weekly recognition is independent of the manual archive. */ }
+    return state.records.some(record => record.configId === state.config.id &&
+        record.sourceVersion === receipt.dataVersion && record.sourceSha256 === receipt.sourceSHA256 &&
+        record.sha256 === receipt.backupSHA256);
+  };
   return { status: inspect, configure, stage: acceptStage, tick, download, recognizesBackup };
 }
 
@@ -202,9 +254,11 @@ export function recoveryProtectionMetadata(dataDir, snapshot, weekly, recognizes
         if (receipt.format === 'pharmacy-full-recovery-receipt-1' &&
             /^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(receipt.programVersion || '') &&
             Number.isSafeInteger(receipt.dataVersion) && receipt.dataVersion > 0 &&
-            Number.isFinite(Date.parse(receipt.completedAt)) && recognizesBackup(receipt)) {
-          recoveryPackage = { version: receipt.dataVersion, at: receipt.completedAt,
+            typeof receipt.completedAt === 'string' && Number.isFinite(Date.parse(receipt.completedAt))) {
+          const evidence = recognizesBackup(receipt);
+          if (evidence) recoveryPackage = { version: receipt.dataVersion, at: receipt.completedAt,
             programVersion: receipt.programVersion,
+            ...(evidence.backupSavedAt ? { backupSavedAt: evidence.backupSavedAt } : {}),
             matchesFormal: receipt.dataVersion === snapshot.version && receipt.sourceSHA256 === weekly.sourceSha256 };
         }
       }

@@ -29,7 +29,7 @@ async function devices(dashu){
  $('dashu-export-source').value=source.id;
  $('feedback-export-channel').value='佑全';$('feedback-export-month').value='2026-11';$('feedback-export-format').value='typed';
  const mac={version:1,envelope:await c.seal(b,key,meta)};
- const ctx=vm.createContext({...c,key,meta,$,APP_VERSION:'1.5.129',esc:String,dateText:String,render(){},renderDataSafetyEntry(){},toast(){},
+ const ctx=vm.createContext({...c,key,meta,$,APP_VERSION:'1.5.130',esc:String,dateText:String,render(){},renderDataSafetyEntry(){},toast(){},
    payload:{bundle:b,serverVersion:1,token:'fictional',device:'device1',dirty:false},localRevision:1,syncEpoch:0,
    syncWarning:'',lastError:'',records:[],syncInProgress:false,autoFetching:false,weeklyRunning:false,peopleBatchRunning:false,monthlyFeedbackContext:null,
    pendingLock:false,updateHolding:false,inlineTextContext:null,editorContext:null,reminderContext:null,dayPlanContext:null,monthlyVisitContext:null,singleStoreContext:null,attendancePrompt:null,
