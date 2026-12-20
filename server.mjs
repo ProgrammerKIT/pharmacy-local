@@ -280,6 +280,23 @@ export function peopleRoundCompletion(round, list) {
     failed: 0, stale: 0, excluded: round.excludedCount ?? null,
     scopeHash: digest(JSON.stringify([checked.slice().sort(), skipped.slice().sort(), active.map(j => [j.request.store.id, j.request.plan.basis]).sort()])) };
 }
+// A queued source waits for the regular four-day Taipei slot plus a grace period.
+// An interrupted claim uses its own lease, not a new four-day window.
+export function peopleRecoveryTime(job) {
+  const updated = Date.parse(job.updatedAt);
+  if (!Number.isFinite(updated)) return null;
+  switch(job.state) {
+    case 'queued': {
+      const anchor = Date.parse('2026-12-18T23:13:00+08:00');
+      const interval = 4 * 86400000;
+      return anchor + Math.ceil((updated-anchor)/interval)*interval + 30*60000;
+    }
+    case 'running': return job.leaseUntil ?? null;
+    case 'failed': return job.attempts < 3 ? job.retryAt ?? null : null;
+    case 'ready': return updated + 3600000;
+    default: return null;
+  }
+}
 export function createPeopleBatch({directory=peopleAutomationDirectory(),getSnapshot=()=>null,now=()=>Date.now()}={}) {
   const configFile=path.join(directory,'settings.json'),keyFile=path.join(directory,'queue-key');
   const config=()=>fs.existsSync(configFile)?JSON.parse(fs.readFileSync(configFile,'utf8')):{enabled:false};
@@ -290,7 +307,7 @@ export function createPeopleBatch({directory=peopleAutomationDirectory(),getSnap
   const read=id=>decode(JSON.parse(fs.readFileSync(file(id),'utf8'))),write=job=>atomic(file(job.id),encode(job));
   const jobs=()=>fs.existsSync(directory)?fs.readdirSync(directory).filter(n=>/^[a-f0-9]{64}\.job$/.test(n)).map(n=>read(n.slice(0,-4))):[];
   const binding=body=>{const snapshot=getSnapshot();if(!body||body.vaultId!==snapshot?.envelope?.vaultId)throw Error('資料庫已變更。');return snapshot;};
-  const summary=job=>({id:job.id,storeId:job.request.store.id,name:job.request.store.name,basisHash:digest(job.request.plan.basis),state:job.state,roundId:job.roundId||null,message:job.message||'',updatedAt:job.updatedAt});
+  const summary=job=>({id:job.id,storeId:job.request.store.id,name:job.request.store.name,basisHash:digest(job.request.plan.basis),resumeAt:peopleRecoveryTime(job),state:job.state,roundId:job.roundId||null,message:job.message||'',updatedAt:job.updatedAt});
   const completion = (settings, list) => peopleRoundCompletion(settings.round, list.filter(j => j.request.vaultId === settings.vaultId));
   const recordCompletion = () => {
     const settings = config(), current = completion(settings, jobs());
@@ -318,7 +335,18 @@ export function createPeopleBatch({directory=peopleAutomationDirectory(),getSnap
       recordCompletion();
       for(const {id,request}of prepared){const existing=fs.existsSync(file(id))?read(id):null;if(existing?.request.plan.basis===request.plan.basis&&(!body.roundId||existing.roundId===body.roundId)&&!(body.retry&&['failed','stale'].includes(existing.state)))continue;write({id,request,...(body.roundId?{roundId:body.roundId}:{}),state:'queued',updatedAt:new Date(now()).toISOString(),attempts:0});}if(body.completeStoreIds!==undefined){const list=jobs().filter(j=>j.request.vaultId===body.vaultId&&j.roundId===body.roundId);if(body.completeStoreIds.some(id=>!list.some(j=>j.request.store.id===id)))throw Error('全店來源尚未排隊完成。');atomic(configFile,{...config(),round:{...round,sealed:true,storeIds:body.completeStoreIds,snapshotVersion:body.snapshotVersion,preparedAt:new Date(now()).toISOString(),...(round.mode==='changed-formal-notes'?{checkedStoreIds:body.checkedStoreIds,skippedStoreIds:body.skippedStoreIds}:{}),...(body.excludedCount!==undefined?{excludedCount:body.excludedCount}:{})}});}recordCompletion();return{enabled:true,staged:prepared.length};},
     acknowledge(body){binding(body);const job=read(body.id);if(job.request.vaultId!==body.vaultId||job.request.plan.basis!==body.basis||(job.roundId||null)!==(body.roundId||null)||!['saved','stale','failed'].includes(body.outcome))throw Error('工作版本已變更。');if(job.state!==body.outcome){job.state=body.outcome;job.message=String(body.message||'').slice(0,500);job.updatedAt=new Date(now()).toISOString();write(job);}recordCompletion();return{ok:true};},
-    claim(){if(!config().enabled)return null;ensure();const lock=path.join(directory,'worker.lock');let fd;try{fd=fs.openSync(lock,'wx',0o600);}catch{if(now()-fs.statSync(lock).mtimeMs>60000)fs.unlinkSync(lock);return null;}try{const pending=jobs().filter(j=>j.request.vaultId===config().vaultId&&(!config().round||config().round.sealed&&j.roundId===config().round.id&&config().round.storeIds.includes(j.request.store.id))&&(j.state==='queued'||j.state==='running'&&j.leaseUntil<now()||j.state==='failed'&&j.attempts<3&&j.retryAt<now())).sort((a,b)=>a.updatedAt.localeCompare(b.updatedAt))[0];if(!pending)return null;pending.state='running';pending.lease=randomUUID();pending.leaseUntil=now()+30*60*1000;pending.attempts++;pending.updatedAt=new Date(now()).toISOString();write(pending);atomic(configFile,{...config(),lastWorkerAt:pending.updatedAt});return{id:pending.id,lease:pending.lease,request:pending.request};}finally{fs.closeSync(fd);fs.unlinkSync(lock);}},
+    claim(resumeVault=null){
+      const settings=config();
+      if(!settings.enabled)return null;
+      const resume=resumeVault!==null;
+      if(resume && (resumeVault!==settings.vaultId || settings.round?.mode!=='changed-formal-notes' || !settings.round.sealed))return null;
+      ensure();const lock=path.join(directory,'worker.lock');let fd;try{fd=fs.openSync(lock,'wx',0o600);}catch{if(now()-fs.statSync(lock).mtimeMs>60000)fs.unlinkSync(lock);return null;}try{const pending=jobs().filter(j=>{
+        const round=settings.round;
+        if(j.request.vaultId!==settings.vaultId || round && (!round.sealed || j.roundId!==round.id || !round.storeIds.includes(j.request.store.id)))return false;
+        if(!resume && j.state==='queued')return true;
+        const due=peopleRecoveryTime(j);
+        return ['queued','running','failed'].includes(j.state) && Number.isFinite(due) && due<=now();
+      }).sort((a,b)=>a.updatedAt.localeCompare(b.updatedAt))[0];if(!pending)return null;pending.state='running';pending.lease=randomUUID();pending.leaseUntil=now()+30*60*1000;pending.attempts++;pending.updatedAt=new Date(now()).toISOString();write(pending);atomic(configFile,{...config(),lastWorkerAt:pending.updatedAt});return{id:pending.id,lease:pending.lease,request:pending.request};}finally{fs.closeSync(fd);fs.unlinkSync(lock);}},
     submit(body){if(!config().enabled)throw Error('批次整理已停用。');const job=read(body.id);if(job.state!=='running'||job.lease!==body.lease||job.leaseUntil<now())throw Error('工作已過期或來源已更新。');if(body.error){job.state='failed';job.retryAt=now()+Math.min(24,job.attempts)*60*60*1000;job.message=String(body.error).slice(0,500);}else{if(body.input?.format!=='pharmacy-people-review-1'||body.input.vaultId!==job.request.vaultId)throw Error('結果資料庫不相符。');validatePeopleBriefResult(job.request.plan,body.input.result);job.input=body.input;job.state='ready';job.message='整理完成；未自動確認人物關係。';}job.updatedAt=new Date(now()).toISOString();delete job.lease;delete job.leaseUntil;write(job);return summary(job);},
     retry(){for(const job of jobs())if(job.state==='failed'){job.state='queued';job.message='';job.updatedAt=new Date(now()).toISOString();write(job);}return{ok:true};}
   };

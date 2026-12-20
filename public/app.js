@@ -2115,8 +2115,8 @@ async function peopleBatchTick(force=false,allowBusy=false){
   if(nextBundle!==payload.bundle){const before=payload;const guard=()=>{if(!payload||key!==sessionKey||epoch!==peopleReadingEpoch||payload!==before||payload.dirty||!insightScanIdle(allowBusy))throw Error('整理保存前資料或工作階段已變更，稍後補做。');};guard();await persist({...payload,bundle:nextBundle,dirty:true},{guard});}
   for(const item of acknowledgements){if(key!==sessionKey||epoch!==peopleReadingEpoch)return;await api('/api/people-batch/ack',{method:'POST',body:{vaultId,id:item.id,basis:item.basis,roundId:item.roundId||null,outcome:item.outcome,message:item.message||''}});const entry=peopleBatchStatus.entries.find(j=>j.id===item.id);if(entry)entry.state=item.outcome;renderPeopleBatchStatus();}
   if(!eligible())return;
-  const known=new Map(state.entries.map(j=>[j.storeId,j])),requests=[],excluded=[],storeIds=[];const round=state.round,incremental=round?.mode==='changed-formal-notes',checkedStoreIds=[],skippedStoreIds=[];let eligibleCount=0;
-  for(const store of all('store')){if(store.deleted)continue;try{const request=peopleReadingRequest(payload.bundle,store.id);const refresh=(incremental||!round)?peopleReadingRefreshDecision(payload.bundle,store.id,request):null;eligibleCount++;checkedStoreIds.push(store.id);if(refresh&&!refresh.needed){if(incremental&&known.get(store.id)?.roundId===round.id&&known.get(store.id)?.state==='saved')storeIds.push(store.id);else skippedStoreIds.push(store.id);continue;}storeIds.push(store.id);const basis=request.plan.basis,prior=currentPeopleReading(payload.bundle,store.id);if(!round&&prior.current?.peopleReading.basis===basis)continue;const hash=await hashBytes(new TextEncoder().encode(basis));if(known.get(store.id)?.basisHash===hash&&(!round||known.get(store.id)?.roundId===round.id))continue;if(requests.length<5)requests.push(request);}catch(error){excluded.push({name:store.name,reason:error.message});}}
+  const sourceBases=state.sourceBases=new Map();const known=new Map(state.entries.map(j=>[j.storeId,j])),requests=[],excluded=[],storeIds=[];const round=state.round,incremental=round?.mode==='changed-formal-notes',checkedStoreIds=[],skippedStoreIds=[];let eligibleCount=0;
+  for(const store of all('store')){if(store.deleted)continue;try{const request=peopleReadingRequest(payload.bundle,store.id);const refresh=(incremental||!round)?peopleReadingRefreshDecision(payload.bundle,store.id,request):null;eligibleCount++;checkedStoreIds.push(store.id);if(refresh&&!refresh.needed){if(incremental&&known.get(store.id)?.roundId===round.id&&known.get(store.id)?.state==='saved')storeIds.push(store.id);else skippedStoreIds.push(store.id);continue;}storeIds.push(store.id);const basis=request.plan.basis,prior=currentPeopleReading(payload.bundle,store.id);if(!round&&prior.current?.peopleReading.basis===basis)continue;const hash=await hashBytes(new TextEncoder().encode(basis));if(known.get(store.id)?.basisHash===hash)sourceBases.set(store.id,basis);if(known.get(store.id)?.basisHash===hash&&(!round||known.get(store.id)?.roundId===round.id))continue;if(requests.length<5)requests.push(request);}catch(error){excluded.push({storeId:store.id,name:store.name,reason:error.message});}}
   peopleBatchStatus.excluded=excluded;peopleBatchStatus.eligibleCount=eligibleCount;peopleBatchStatus.unchangedCount=skippedStoreIds.length;peopleBatchStatus.changedCount=storeIds.length;renderPeopleBatchStatus();if(requests.length&&eligible())await api('/api/people-batch/stage',{method:'POST',body:{vaultId,snapshotVersion:payload.serverVersion,requests,...(round?{roundId:round.id}:{})}});else if(round&&(!round.sealed||JSON.stringify(round.storeIds)!==JSON.stringify(storeIds)||incremental&&JSON.stringify(round.checkedStoreIds)!==JSON.stringify(checkedStoreIds))&&eligible())await api('/api/people-batch/stage',{method:'POST',body:{vaultId,snapshotVersion:payload.serverVersion,requests:[],roundId:round.id,completeStoreIds:storeIds,excludedCount:excluded.length,...(incremental?{checkedStoreIds,skippedStoreIds}:{})}});
  }catch(error){peopleBatchStatus={...peopleBatchStatus,error:error.message};renderPeopleBatchStatus();}finally{peopleBatchRunning=false;syncScheduler.wake();}
 }
@@ -2181,10 +2181,39 @@ async function changePeopleAliasReview(button) {
   if(!payload||key!==sessionKey||pendingLock||document.hidden)return;
   render();openVisitBrief(storeId,{preservePosition:true});toast(`同人判斷已保存為「${PEOPLE_ALIAS_LABELS[status]}」；原文與人物關係判斷保留。`);
 }
+function readingProgress(storeId,view) {
+  const status=typeof peopleBatchStatus==='undefined'?null:peopleBatchStatus;
+  if(view?.state==='conflict')return {text:'版本分歧，待核對',warn:true};
+  if(view?.basis && view.result?.basis===view.basis && ['automatic','success'].includes(view.state))
+    return {text:'已更新'};
+  if(view?.noSources)return {text:'無可整理的正式筆記'};
+  if(status?.error)return {text:'進度讀取失敗，待重新核對',warn:true};
+  if(!status || status.enabled===false)return {text:status?'批次未啟用':'正在核對更新進度'};
+  if(view?.unchangedNotes)return {text:'正式筆記無變動 · 保留先前速覽'};
+  const round=status.round;
+  const job=status.entries?.find(j=>j.storeId===storeId && (!round||j.roundId===round.id && (!round.sealed||round.storeIds.includes(storeId))));
+  if(status.excluded?.some(item=>item.storeId===storeId))return {text:'來源待核對',warn:true};
+  if(!job || job.state==='saved' || (job.basisHash && status.sourceBases?.get(storeId)!==view?.basis))
+    return {text:'待整理 · 等待核對最新來源'};
+  const late=Number.isFinite(job.resumeAt)&&Date.now()>=job.resumeAt;
+  const labels={
+    queued:late?'尚未領取，等待補做':'待整理 · 已排隊，不是等待你確認',
+    running:late?'整理中斷，等待重新領取':'整理中',
+    ready:'等待 App 保存，請保持解鎖並同步',
+    failed:job.resumeAt==null?'重試已達上限，請核對':'整理失敗，等待重試',
+    stale:'來源已變，待核對'
+  };
+  return {text:(late?'整理逾期 · ':'')+(labels[job.state]||'等待核對'),warn:late||['failed','stale'].includes(job.state),job};
+}
+function readingProgressHTML(storeId,view) {
+  const {text,warn,job}=readingProgress(storeId,view);
+  const due=Number.isFinite(job?.resumeAt)&&job.state==='queued'?' · 補查門檻 '+dateText(new Date(job.resumeAt).toISOString()):'';
+  return `<p class="reading-progress${warn?' warning':''}" role="status">${esc(text+due)}</p>`;
+}
 function peopleReadingRecoveryHTML(storeId,view) {
   if(['success','automatic'].includes(view?.state)&&view.result?.basis===view.basis)return '';
-  const job=typeof peopleBatchStatus==='undefined'?null:peopleBatchStatus?.entries?.find(j=>j.storeId===storeId);
-  return `<section class="people-reading-recovery"><p role="status">${esc(job?({queued:'本店已排隊，等待 Codex 整理；不是等待你確認。',running:'Codex 正在整理本店。',ready:'本店已整理，等待 App 核對版本並保存。',saved:'前份已保存；正在核對本店新來源。',failed:'本店整理失敗，可重新排隊。',stale:'整理期間來源已變，可重新排隊。'}[job.state]||'等待核對整理狀態。'):'可要求更新本店速覽，或檢查整理進度。')}${job?.message?' '+esc(job.message):''}</p><button type="button" data-reading-refresh="${esc(storeId)}">${job&&['queued','running','ready'].includes(job.state)?'檢查本店整理進度':'要求更新本店速覽／重試'}</button><p class="muted">由既有 Codex 排程處理，不在 App 呼叫 AI；排隊不等於已完成。每4天的既有排程不變，Mac 與 Codex 需可執行。原文與判斷歷史保留。</p></section>`;
+  const job=readingProgress(storeId,view).job;
+  return `<section class="people-reading-recovery"><button type="button" data-reading-refresh="${esc(storeId)}">${job&&['queued','running','ready'].includes(job.state)?'檢查本店整理進度':'要求更新本店速覽／重試'}</button><p class="muted">由既有 Codex 排程處理，不在 App 呼叫 AI；排隊不等於已完成。每4天的既有排程不變，Mac 與 Codex 需可執行。原文與判斷歷史保留。</p></section>`;
 }
 async function requestPeopleReadingRefresh(storeId) {
   assertInsightReviewReady(storeId);
@@ -2257,21 +2286,21 @@ function peopleReadingBodyHTML(storeId,view) {
   return `<section class="people-reading-preserved"><h3>已有人工作業 · 保持有效</h3><p class="muted">保留原判斷與當時原句；引用原文有新版本時，不將舊判斷套到新內容。</p>${old}</section><details class="people-reading-ai-candidates"><summary>新 AI 解讀與逐項核對</summary><p class="muted">新說法獨立核對，不覆蓋上方原裁定。沒有新證據時，不因摘要改寫要求重新確認。</p>${candidates}</details>`;
 }
 function peopleReadingHTML(storeId) {
-  const highlights = confirmedVisitHighlightsHTML(storeId);
+  const highlights = confirmedVisitHighlightsHTML(storeId)+readingProgressHTML(storeId,peopleReadingViews.get(storeId));
   const view=peopleReadingViews.get(storeId),data=view?.result;
-  const state=view?.protection?.preserveHuman?'原人工判斷保持有效，新 AI 解讀獨立保存':view?.state==='automatic'&&data?.basis===view.basis?'AI 已整理至目前筆記版本（尚未人工核對）':view?.state==='success'&&data?.basis===view.basis?'已核對至目前筆記版本':view?.state==='conflict'?'有不同整理版本，請重新核對':view?.state==='stale'?'有新來源，待重新整理':'尚未整理';
+  const state=view?.protection?.preserveHuman?'原人工判斷保持有效，新 AI 解讀獨立保存':view?.state==='automatic'&&data?.basis===view.basis?'AI 已整理至目前筆記版本（尚未人工核對）':view?.state==='success'&&data?.basis===view.basis?'已核對至目前筆記版本':view?.state==='conflict'?'有不同整理版本，請重新核對':view?.unchangedNotes?'門市版本已變，原整理仍涵蓋正式筆記':view?.state==='stale'?'有新來源，待重新整理':'尚未整理';
   const actions=`${view?.state==='automatic'?`<button type="button" data-reading-approve="${esc(storeId)}">${view.protection?.preserveHuman?'核對下方新 AI 速覽':'核對這份速覽'}</button>`:''}<details><summary>手動單店工具（備援）</summary><div class="people-reading-actions"><button type="button" data-reading-export="${esc(storeId)}">準備本店整理資料</button><button type="button" data-reading-import="${esc(storeId)}">載入整理結果並核對</button><input type="file" accept=".json,application/json" data-reading-file="${esc(storeId)}" hidden></div><p class="muted">只在需要手動處理時使用；日常由批次排程接手，不必逐店下載。</p></details>`;
 
   const history=view?.history?.length?`<details><summary>人物速覽歷史 · ${view.history.length} 份</summary>${view.history.map(h=>`<details><summary>${h.peopleReading.mode==='automatic'?'AI 整理':'人工核對'} · ${esc(dateText(h.peopleReading.approvedAt||h.peopleReading.generatedAt))} · ${esc(h.id)}</summary><pre>${esc(JSON.stringify(h.peopleReading.result,null,2))}</pre></details>`).join('')}</details>`:'';
   if(!data&&!view?.protection?.preserveHuman)return `<h2>到店前先掃這一區</h2>${highlights}<p class="people-reading-status" role="status">${esc(state)}</p>${peopleReadingRecoveryHTML(storeId,view)}<details class="people-reading-tools"><summary>速覽核對與整理工具</summary>${actions}${payload?.bundle?peopleRelationshipHistoryHTML(storeId):''}${history}</details>`;
 
 
-  return `<h2>到店前先掃這一區</h2>${highlights}<span data-insight-change-slot="${esc(storeId)}">${insightChangeBadgeHTML(storeId)}</span><p class="people-reading-status" role="status">${esc(state)}${view.generatedAt&&!view.protection?.preserveHuman?' · '+esc(dateText(view.generatedAt)):''}</p>${(!['success','automatic'].includes(view.state)||data?.basis!==view.basis)?'<p class="muted">目前保留前次速覽，以完整原文為準。</p>':''}${peopleReadingBodyHTML(storeId,view)}<p id="people-relation-error" class="error" role="alert"></p>${peopleReadingRecoveryHTML(storeId,view)}<details class="people-reading-tools"><summary>速覽核對、歷史與來源</summary>${actions}${view.readingId?peopleAliasHistoryHTML(storeId,view):''}${view.readingId?peopleRelationshipHistoryHTML(storeId):''}${history}<details><summary>閱讀來源與限制</summary><p>${view.mode==='automatic'||view.state==='automatic'?'Codex 自動整理，尚未人工核對；':'經人工核對的閱讀整理；'}可回查原句。紫色相鄰卡是疑似同人；只有你逐組確認後才合併速覽顯示，保留原稱呼、原句與可撤回的審核歷史。正式人物與關係圖身分不會被自動改寫；整理不更改原文、日期、關係審核或待辦。新版同人檢視規則首次啟用會補整理；每4天重新閱讀全部可整理門市；人工裁定不因摘要改寫而失效。關係原文不等於已人工確認。逐筆「確定／否定／待確認」只作用於當前人物下的這條具體說法；不連帶確認同名人物或跨店關係。既有關係卡的判斷獨立保留，不以相似姓名或引句自動互相覆蓋；整份速覽核對不代替關係核實。</p></details></details>`;
+  return `<h2>到店前先掃這一區</h2>${highlights}<span data-insight-change-slot="${esc(storeId)}">${insightChangeBadgeHTML(storeId)}</span><p class="people-reading-status" role="status">${esc(state)}${view.generatedAt&&!view.protection?.preserveHuman?' · '+esc(dateText(view.generatedAt)):''}</p>${(!['success','automatic'].includes(view.state)||data?.basis!==view.basis)?'<p class="muted">目前保留前次速覽，以完整原文為準。</p>':''}${peopleReadingBodyHTML(storeId,view)}<p id="people-relation-error" class="error" role="alert"></p>${peopleReadingRecoveryHTML(storeId,view)}<details class="people-reading-tools"><summary>速覽核對、歷史與來源</summary>${actions}${view.readingId?peopleAliasHistoryHTML(storeId,view):''}${view.readingId?peopleRelationshipHistoryHTML(storeId):''}${history}<details><summary>閱讀來源與限制</summary><p>${view.mode==='automatic'||view.state==='automatic'?'Codex 自動整理，尚未人工核對；':'經人工核對的閱讀整理；'}可回查原句。紫色相鄰卡是疑似同人；只有你逐組確認後才合併速覽顯示，保留原稱呼、原句與可撤回的審核歷史。正式人物與關係圖身分不會被自動改寫；整理不更改原文、日期、關係審核或待辦。新版同人檢視規則首次啟用會補整理；每4天只整理正式筆記有變動或缺少基準的門市，逾期時接續既有工作；人工裁定不因摘要改寫而失效。關係原文不等於已人工確認。逐筆「確定／否定／待確認」只作用於當前人物下的這條具體說法；不連帶確認同名人物或跨店關係。既有關係卡的判斷獨立保留，不以相似姓名或引句自動互相覆蓋；整份速覽核對不代替關係核實。</p></details></details>`;
 }
 function refreshPeopleReadingPanel(storeId) {
   if(document.hidden||pendingLock||inlineTextContext||editorContext||singleStoreContext||!$('review')?.open||$('review').dataset.singleStoreId!==storeId)return;
   const slot=$('people-reading-panel');if(!slot)return;
-  const snapshot=peopleReadingViews.get(storeId);const signature=JSON.stringify([snapshot?.state,snapshot?.readingId,snapshot?.basis,snapshot?.generatedAt,snapshot?.result,snapshot?.progress,typeof peopleBatchStatus==='undefined'?null:peopleBatchStatus?.entries?.find(j=>j.storeId===storeId),payload?.bundle.ops.filter(o=>o.type==='store'||o.data.peopleRelationshipReview||o.data.peopleAliasReview||o.data.insightRelation).map(o=>o.id)]);if(slot.dataset.readingSignature===signature)return;
+  const snapshot=peopleReadingViews.get(storeId);const signature=JSON.stringify([readingProgress(storeId,snapshot).text,snapshot?.state,snapshot?.readingId,snapshot?.basis,snapshot?.generatedAt,snapshot?.result,snapshot?.progress,typeof peopleBatchStatus==='undefined'?null:peopleBatchStatus?.entries?.find(j=>j.storeId===storeId),payload?.bundle.ops.filter(o=>o.type==='store'||o.data.peopleRelationshipReview||o.data.peopleAliasReview||o.data.insightRelation).map(o=>o.id)]);if(slot.dataset.readingSignature===signature)return;
   // Preserve open people/evidence and source focus; never rerender the editor.
   const open=[...slot.querySelectorAll('[data-reading-key][open]')].map(n=>n.dataset.readingPerson);
   const tiers=[...slot.querySelectorAll('.people-reading-tier[open]')].map(n=>n.querySelector('summary')?.textContent);
@@ -2295,9 +2324,13 @@ function refreshPeopleReadingPanel(storeId) {
 }
 function loadPeopleReadingView(storeId) {
   const saved=peopleReadingPresentation(payload.bundle,storeId);let basis='';
-  try{basis=peopleReadingPlan(storeId).basis;}catch{}
+  let noSources=false;try{const plan=peopleReadingPlan(storeId);basis=plan.basis;noSources=!plan.sources.length;}catch{}
   const doc=saved.current?.peopleReading;
-  peopleReadingViews.set(storeId,{protection:saved,candidateViews:saved.heads.map(s=>({readingId:s.id,result:s.peopleReading.result,basis,generatedAt:s.peopleReading.approvedAt||s.peopleReading.generatedAt,mode:s.peopleReading.mode||'manual'})),basis,readingId:saved.current?.id,result:doc?.result||null,generatedAt:doc?.approvedAt||doc?.generatedAt||null,history:saved.history,mode:doc?.mode||'manual',state:saved.conflict?'conflict':doc?(doc.basis===basis?(doc.mode==='automatic'?'automatic':'success'):'stale'):'missing'});
+  let unchangedNotes=false;
+  if(doc && doc.basis!==basis && basis && !noSources){
+    try{unchangedNotes=!peopleReadingRefreshDecision(payload.bundle,storeId).needed;}catch{}
+  }
+  peopleReadingViews.set(storeId,{unchangedNotes,noSources,protection:saved,candidateViews:saved.heads.map(s=>({readingId:s.id,result:s.peopleReading.result,basis,generatedAt:s.peopleReading.approvedAt||s.peopleReading.generatedAt,mode:s.peopleReading.mode||'manual'})),basis,readingId:saved.current?.id,result:doc?.result||null,generatedAt:doc?.approvedAt||doc?.generatedAt||null,history:saved.history,mode:doc?.mode||'manual',state:saved.conflict?'conflict':doc?(doc.basis===basis?(doc.mode==='automatic'?'automatic':'success'):'stale'):'missing'});
 }
 function peopleReadingTick() {
   if(!payload||pendingLock||document.hidden||!$('review')?.open||!$('review').dataset.singleStoreId)return;

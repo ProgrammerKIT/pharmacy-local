@@ -563,3 +563,6 @@ img { max-inline-size:100%; height:auto; }
 .data-protection-versions [data-gap="true"]{border-inline-start:4px solid #b58536}
 .data-protection-action{padding:8px 12px;background:#fff8e9;color:#694700;border-radius:8px}
 @media(max-width:620px){.data-protection-versions{grid-template-columns:1fr}}
+
+.reading-progress{display:inline-block;max-width:100%;box-sizing:border-box;overflow-wrap:anywhere;padding:.4rem .7rem;background:#e7f5f2;color:#075d55;border-radius:.55rem;font-weight:650;margin:.4rem 0}
+.reading-progress.warning{background:#fff1d6;color:#863700;border-left:4px solid #bb5800}

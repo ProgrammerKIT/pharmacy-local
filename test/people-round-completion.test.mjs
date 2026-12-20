@@ -90,3 +90,54 @@ test('UI separates last completion from current progress and never labels a clai
  assert.match(html({lastCompletedRound:{...done,required:0,saved:0}}),/本輪無筆記變動/);
  assert.ok(!html({lastCompletedRound:{...done,completedAt:'<script>bad</script>'}}).includes('<script>'));
 });
+
+test('recovery waits for the slot, skips saved, live and ready work and reclaims an abandoned lease',t=>{
+ const x=fixture(t),v=x.bundle.vaultId;
+ x.api.stage(x.body);
+ assert.equal(x.api.claim(v),null);
+ x.stage();
+ const due=x.status().entries[0].resumeAt;
+ assert.ok(Number.isFinite(due));
+ x.tick(due-Date.parse(x.time())-1);
+ assert.equal(x.api.claim(v),null);
+ x.tick(1);
+ assert.equal(x.api.claim('wrong-vault'),null);
+ const a=x.ready();
+ const b=x.api.claim(v);
+ assert.notEqual(a.id,b.id);
+ assert.equal(x.api.claim(v),null);
+ x.ack(a); x.tick(31*60000);
+ const again=x.api.claim(v);
+ assert.equal(again.id,b.id);assert.notEqual(again.lease,b.lease);
+ assert.throws(()=>x.api.submit({...b,error:'old'}));
+ x.api.submit({...again,error:'temporary'});
+ assert.equal(x.api.claim(v),null);
+ x.tick(3*3600000);
+ const final=x.api.claim(v);assert.equal(final.id,b.id);
+ x.api.submit({...final,error:'stop'});x.tick(5*86400000);
+ assert.equal(x.api.claim(v),null);
+ assert.equal(x.status().entries.find(j=>j.id===a.id).state,'saved');
+});
+test('a new source after the cutoff waits for the next four-day slot',t=>{
+ const x=fixture(t);x.api.stage(x.body);x.stage();
+ const due=x.status().entries[0].resumeAt;
+ x.tick(due-Date.parse(x.time())+1);
+ x.api.stage({...x.body,requests:x.requests.map(r=>({...r,plan:{...r.plan,basis:r.plan.basis+' changed'}}))});
+ assert.equal(x.status().entries[0].resumeAt,due+4*86400000);
+ assert.equal(x.api.claim(x.bundle.vaultId),null);
+});
+test('card separates saved, overdue, pending save, conflict, exhausted and mismatched sources',()=>{
+ const app=fs.readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
+ const job={state:'queued',basisHash:'hash',storeId:'a',roundId:'r',resumeAt:2000};
+ const ctx=vm.createContext({peopleBatchStatus:{enabled:true,entries:[job],round:{id:'r',sealed:true,storeIds:['a']},sourceBases:new Map([['a','x']])},Date:class extends Date{static now(){return 1000;}},esc:String,dateText:String});
+ vm.runInContext(app.slice(app.indexOf('function readingProgress('),app.indexOf('function peopleReadingRecoveryHTML(')),ctx);
+ const card=(view={basis:'x'})=>ctx.readingProgressHTML('a',view);
+ assert.match(card(),/待整理/);assert.doesNotMatch(card(),/逾期/);
+ job.resumeAt=999;assert.match(card(),/整理逾期/);
+ assert.doesNotMatch(card({basis:'new'}),/逾期/);
+ job.state='running';assert.match(card(),/等待重新領取/);
+ job.state='ready';assert.match(card(),/等待 App 保存/);
+ job.state='failed';job.resumeAt=null;assert.match(card(),/重試已達上限/);
+ assert.match(card({state:'conflict'}),/待核對/);
+ assert.match(card({state:'automatic',basis:'x',result:{basis:'x'}}),/已更新/);
+});
