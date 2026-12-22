@@ -566,3 +566,10 @@ img { max-inline-size:100%; height:auto; }
 
 .reading-progress{display:inline-block;max-width:100%;box-sizing:border-box;overflow-wrap:anywhere;padding:.4rem .7rem;background:#e7f5f2;color:#075d55;border-radius:.55rem;font-weight:650;margin:.4rem 0}
 .reading-progress.warning{background:#fff1d6;color:#863700;border-left:4px solid #bb5800}
+
+.monthly-feedback [data-feedback-open], #monthly-feedback-form .check,
+#monthly-feedback-form button { min-height: 44px; touch-action: manipulation; }
+#monthly-feedback-form fieldset { min-inline-size: 0; }
+#monthly-feedback-form .check { display: flex; align-items: center; gap: .6rem; }
+#monthly-feedback-form .check input { flex: none; }
+#monthly-feedback-form textarea { font-size: max(16px, 1rem); }

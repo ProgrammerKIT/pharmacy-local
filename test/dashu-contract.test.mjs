@@ -87,3 +87,13 @@ test('explicit attendance is atomic, wrong day is rejected and report timestamp 
  const corrupt=structuredClone(next);corrupt.ops.find(o=>o.data.dashuFeedback).data.dashuFeedback.answers.q2.value=1.5;assert.throws(()=>c.validateBundle(corrupt));
  const wrong=structuredClone(next);wrong.ops.find(o=>o.data.dashuFeedback).data.peopleReading={};assert.throws(()=>c.validateBundle(wrong));
 });
+
+test('fast form holds exact immutable attachment values and rejects in-place replacements before save',async()=>{
+ const {b,source}=await dashuFixture(c);
+ const plan=c.dashuFeedbackForm(b,source.id,0,'2026-11');
+ assert.deepEqual(plan,c.prepareDashuFeedback(b,source.id,0,'2026-11'));
+ const key=Object.keys(b.blobs)[0];assert.ok(key);
+ assert.equal(plan.basis.includes(b.blobs[key]),false);
+ b.blobs[key]='YWJj';
+ await assert.rejects(c.applyDashuFeedback(b,plan,input,'qa',undefined,now),/變更/);
+});

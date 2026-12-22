@@ -60,3 +60,32 @@ test('monthly overview renders Dashu empty/saved state without legacy answer ass
  const p=c.prepareDashuFeedback(h.ctx.payload.bundle,h.source.id,0);h.ctx.payload.bundle=await c.applyDashuFeedback(h.ctx.payload.bundle,p,{answers:{q2:{value:0}},note:''},'qa');
  assert.match(h.ctx.analysisOverviewHTML(c.monthlyVisitMonth()),/已回報 · 2 次存檔/);
 });
+
+test('Chinese composition coalesces final input, preserves typed text and never takes the global form lock',async()=>{
+ const h=await harness(),listeners={},timers=new Map();let next=0;
+ const target={matches:selector=>selector.includes('#monthly-feedback-notes')};
+ h.$('monthly-analysis-dialog').addEventListener=(type,fn)=>{listeners[type]=fn;};
+ Object.assign(h.ctx,{run:()=>assert.fail('typing must not lock the page'),
+  setTimeout:fn=>{timers.set(++next,fn);return next;},clearTimeout:id=>timers.delete(id)});
+ vm.runInContext(app.slice(app.indexOf('function scheduleFeedbackDraft('),app.indexOf('// Dashu shares the existing modal')),h.ctx);
+ h.raw.note='';
+ for(const char of '連續中文輸入保持焦點'){
+  listeners.compositionstart({target});h.raw.note+=char;
+  listeners.input({target,isComposing:true});assert.equal(timers.size,0);
+  listeners.compositionend({target});listeners.input({target,isComposing:false});
+  assert.equal(timers.size,1);
+ }
+ assert.equal(h.writes.length,0);
+ [...timers.values()][0]();await h.ctx.monthlyFeedbackContext.chain;
+ assert.equal(h.ctx.payload.monthlyFeedbackDraft.note,h.raw.note);
+ await h.ctx.flushMonthlyFeedbackDraft();assert.equal(h.writes.length,1);
+});
+
+test('read-only draft closes without rewriting, and a draft for another store stays protected',async()=>{
+ const h=await harness();h.ctx.monthlyFeedbackContext.readOnly=true;
+ await h.ctx.closeMonthlyFeedback(false);assert.equal(h.writes.length,0);
+ assert.equal(h.ctx.monthlyFeedbackContext,null);
+ h.ctx.payload.monthlyFeedbackDraft={format:'dashu-feedback-draft-1',analysisId:h.source.id,rowIndex:1};
+ assert.throws(()=>h.ctx.openDashuFeedback(h.source.id,0),/另有未完成/);
+ assert.equal(h.ctx.payload.monthlyFeedbackDraft.rowIndex,1);
+});

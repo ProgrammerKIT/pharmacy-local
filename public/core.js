@@ -3441,6 +3441,11 @@ export function dashuFeedbackState(bundle,analysisId,rowIndex) {
 }
 export function prepareDashuFeedback(bundle,analysisId,rowIndex,month=monthlyVisitMonth()) {
   validateBundle(bundle);
+  return dashuFeedbackForm(bundle,analysisId,rowIndex,month);
+}
+// The unlocked device already validated this bundle. Opening is read-only.
+// applyDashuFeedback still checks the exact basis and rebuilds the fully validated plan.
+export function dashuFeedbackForm(bundle,analysisId,rowIndex,month=monthlyVisitMonth()) {
   const all=monthlyAnalysisSources(bundle),source=all.find(s=>s.id===analysisId),match=source?.assignments[rowIndex];
   if(source?.format!=='dashu.visit/2' || !match?.storeId)throw new Error('請先確認大樹第二代門市對應。');
   const item=monthlyAnalysisForStore(bundle,match.storeId,month).find(s=>s.id===analysisId);
@@ -3448,12 +3453,19 @@ export function prepareDashuFeedback(bundle,analysisId,rowIndex,month=monthlyVis
   const doc={file_id:source.fileId,period:source.period,stores:source.rows};
   assertDashuFileCompatible(all,doc,source.visitMonth);assertDashuAssignments(all,doc,source.assignments);
   const store=project(bundle).find(r=>r.type==='store' && r.id===match.storeId);
-  return {basis:JSON.stringify(bundle),format:'dashu.visit/2',analysisId,rowIndex,storeId:match.storeId,storeHead:store.heads[0].id,storeName:match.name,fileId:source.fileId,name:source.rows[rowIndex].name,salesMonth:source.period,visitMonth:source.visitMonth,questions:structuredClone(source.rows[rowIndex].questions),state:dashuFeedbackState(bundle,analysisId,rowIndex)};
+  // Blob values are immutable base64 strings. Capture them by value without
+  // serializing every attachment into another large string on the UI thread.
+  const basis=JSON.stringify({...bundle,blobs:Object.keys(bundle.blobs)});
+  return {basis,blobValues:Object.values(bundle.blobs),format:'dashu.visit/2',analysisId,rowIndex,storeId:match.storeId,storeHead:store.heads[0].id,storeName:match.name,fileId:source.fileId,name:source.rows[rowIndex].name,salesMonth:source.period,visitMonth:source.visitMonth,questions:structuredClone(source.rows[rowIndex].questions),state:dashuFeedbackState(bundle,analysisId,rowIndex)};
 }
 export async function applyDashuFeedback(bundle,plan,input,device,attendance,now=new Date().toISOString()) {
-  if(!plan || plan.basis!==JSON.stringify(bundle))throw new Error('回報期間資料已變更，請重新核對；輸入保留。');
+  const values=Object.values(bundle.blobs);
+  if(!plan || plan.basis!==JSON.stringify({...bundle,blobs:Object.keys(bundle.blobs)}) ||
+     !Array.isArray(plan.blobValues) || plan.blobValues.length!==values.length ||
+     values.some((value,index)=>value!==plan.blobValues[index]))throw new Error('回報期間資料已變更，請重新核對；輸入保留。');
   const fresh=prepareDashuFeedback(bundle,plan.analysisId,plan.rowIndex,monthlyVisitMonth(now));
-  if(JSON.stringify(fresh)!==JSON.stringify(plan))throw new Error('大樹回報來源已變更。');
+  const {blobValues:oldBlobs,...opened}=plan, {blobValues:newBlobs,...verified}=fresh;
+  if(JSON.stringify(verified)!==JSON.stringify(opened))throw new Error('大樹回報來源已變更。');
   if(!plain(input) || Object.keys(input).sort().join()!=='answers,note' || !str(input.note,20000) || !attendanceInstant(now))throw new Error('大樹回報欄位不符。');
   const value={format:'pharmacy-dashu-feedback-1',analysisId:fresh.analysisId,rowIndex:fresh.rowIndex,storeId:fresh.storeId,storeHead:fresh.storeHead,fileId:fresh.fileId,name:fresh.name,period:fresh.salesMonth,answers:dashuFeedbackAnswers(fresh.questions,input.answers),note:input.note,createdAt:now};
   if(attendance!==undefined && (!plain(attendance) || Object.keys(attendance).sort().join()!=='at,date,store' || attendance.store!==fresh.storeId || !attendanceInstant(attendance.at) || Date.parse(attendance.at)>Date.parse(now) || attendance.date!==attendanceTaipeiDate(attendance.at) || attendance.date!==attendanceTaipeiDate(now)))throw new Error('拜訪日期或門市有變，請重新確認。');
