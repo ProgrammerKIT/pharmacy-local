@@ -12,13 +12,13 @@ const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..'),pu
 const origin='http://localhost:18643',browser=await pw.chromium.launch({headless:true,...(process.env.QA_BROWSER_EXECUTABLE?{executablePath:process.env.QA_BROWSER_EXECUTABLE}:{})}),results=[];
 try{
 for(const width of [1280,393]){
- const context=await browser.newContext({viewport:{width,height:width===393?852:1000},serviceWorkers:'block',permissions:['clipboard-read','clipboard-write']}),page=await context.newPage(),errors=[],external=[];page.on('pageerror',e=>errors.push(e.message));page.setDefaultTimeout(12000);
+ const context=await browser.newContext({hasTouch:width===393,viewport:{width,height:width===393?852:1000},serviceWorkers:'block',permissions:['clipboard-read','clipboard-write']}),page=await context.newPage(),errors=[],external=[];page.on('pageerror',e=>errors.push(e.message));page.setDefaultTimeout(12000);
  let remote={version:1,envelope:null};
  await context.route('**/*',async route=>{
   const url=new URL(route.request().url());if(url.origin!==origin){external.push(url.origin);return route.abort();}
   if(url.pathname==='/seed')return route.fulfill({contentType:'text/html',body:'<!doctype html><title>Isolated fictional Dashu</title>'});
   if(url.pathname==='/qa-fixture.js')return route.fulfill({contentType:'text/javascript',body:fs.readFileSync(path.join(root,'test/qa/dashu-fixture.mjs'))});
-  const respond=json=>route.fulfill({json,headers:{'X-Pharmacy-Version':'1.5.130'}});
+  const respond=json=>route.fulfill({json,headers:{'X-Pharmacy-Version':'1.5.131'}});
   if(url.pathname==='/api/version')return respond({version:remote.version});
   if(url.pathname==='/api/snapshot'){
     if(route.request().method()==='PUT'){
@@ -33,7 +33,9 @@ for(const width of [1280,393]){
   return route.fulfill({contentType:{'.html':'text/html','.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml','.png':'image/png','.webmanifest':'application/manifest+json'}[path.extname(file)]||'application/octet-stream',body:fs.readFileSync(file)});
  });
  const openAnalysisManagement=async()=>{const panel=page.locator('#monthly-view details.analysis-management');if(!await panel.evaluate(element=>element.open))await panel.locator('summary').first().click();};
- const openStoreFeedback=async()=>{const button=page.locator('#review [data-feedback-open]').first();const summaries=await button.evaluate(element=>{const labels=[];for(let parent=element.parentElement;parent;parent=parent.parentElement)if(parent.tagName==='DETAILS'&&!parent.open)labels.unshift(parent.querySelector('summary').textContent.trim());return labels;});for(const label of summaries)await page.locator('#review summary').filter({hasText:label}).first().click();await button.click();};
+ const openStoreFeedback=async()=>{const button=page.locator('#review [data-feedback-open]').first();const summaries=await button.evaluate(element=>{const labels=[];for(let parent=element.parentElement;parent;parent=parent.parentElement)if(parent.tagName==='DETAILS'&&!parent.open)labels.unshift(parent.querySelector('summary').textContent.trim());return labels;});for(const label of summaries)await page.locator('#review summary').filter({hasText:label}).first().click();if(width===393)await button.tap();else await button.click();
+  await page.locator('#monthly-feedback-form').waitFor({state:'visible'});
+ };
  await page.goto(origin+'/seed');
  const initial=await page.evaluate(async()=>{
   const c=await import('/core.js'),db=await import('/db.js'),f=await import('/qa-fixture.js'),meta=c.newMeta(),key=await c.derive('fictional-dashu-only',meta),{b}=await f.dashuFixture(c,c.monthlyVisitMonth());b.vaultId=meta.vaultId;b.ops=b.ops.filter(o=>!o.data.monthlyAnalysis);b.blobs={};
@@ -51,7 +53,31 @@ for(const width of [1280,393]){
  await page.locator('#analysis-ack').check();await page.locator('[data-analysis-save]').click();await page.waitForFunction(()=>!document.querySelector('#monthly-analysis-dialog').open);
  await waitSaved(p=>!p.dirty);await openAnalysisManagement();await page.locator('#monthly-view .monthly-alert-list [data-visit-brief="a"]').click();await openStoreFeedback();
  assert.equal(await page.locator('#monthly-feedback-form input[type="radio"]:checked').count(),0);
- await page.locator('input[name="dashu-choice-0"][value="其他"]').check();await page.locator('#dashu-text-0').fill('虛構選項說明');await page.locator('#dashu-value-1').fill('0');await page.locator('#monthly-feedback-notes').fill('只在回報的虛構補充');
+ const other=page.locator('input[name="dashu-choice-0"][value="其他"]');
+ if(width===393)await other.locator('..').tap();else await other.check();
+ assert.ok(await other.isChecked());// iOS sends compositionend and input in varying order. A disabled field loses the keyboard.
+ for(const selector of ['#dashu-text-0','#dashu-value-2','#monthly-feedback-notes']){
+  const field=page.locator(selector);
+  if(width===393)await field.tap();else await field.click();
+  const phrase='連續中文輸入保持焦點';
+  for(const [index,char] of [...phrase].entries()){
+   const result=await field.evaluate((el,{char,index})=>{
+    el.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}));
+    el.setRangeText(char,el.selectionStart,el.selectionEnd,'end');
+    el.dispatchEvent(new InputEvent('input',{bubbles:true,isComposing:true,data:char}));
+    el.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true,data:char}));
+    if(index%2)el.dispatchEvent(new InputEvent('input',{bubbles:true,data:char}));
+    return [document.activeElement===el,el.disabled,el.selectionStart];
+   },{char,index});
+   assert.deepEqual(result,[true,false,index+1],selector+' lost focus or caret');
+  }
+  await waitSaved(p=>[p.monthlyFeedbackDraft?.rawAnswers[0].text,p.monthlyFeedbackDraft?.rawAnswers[2].value,p.monthlyFeedbackDraft?.note][['#dashu-text-0','#dashu-value-2','#monthly-feedback-notes'].indexOf(selector)]===phrase);
+  assert.equal(await field.evaluate(el=>document.activeElement===el && !el.disabled),true);
+  await field.fill('');
+ }
+ await page.locator('#dashu-unknown-1').click();assert.ok(await page.locator('#dashu-value-1').isDisabled());
+ await page.locator('[data-dashu-clear="1"]').click();assert.ok(await page.locator('#dashu-value-1').isEnabled());
+ await page.locator('#dashu-text-0').fill('虛構選項說明');await page.locator('#dashu-value-1').fill('0');await page.locator('#monthly-feedback-notes').fill('只在回報的虛構補充');
  await page.locator('[data-feedback-close]').click();const draft=await waitSaved(p=>p.monthlyFeedbackDraft?.rawAnswers[1].value==='0');assert.deepEqual(draft.bundle.ops.filter(o=>o.type!=='source'),initial.ops);
  await page.reload();await page.locator('#workspace').waitFor({state:'visible'});await page.getByRole('button',{name:'每月拜訪',exact:true}).click();await page.locator('[data-feedback-resume]').click();assert.equal(await page.locator('#dashu-value-1').inputValue(),'0');assert.equal(await page.locator('#dashu-text-0').inputValue(),'虛構選項說明');
  await page.screenshot({path:path.join(out,`form-${width}.png`),fullPage:true});
@@ -122,7 +148,7 @@ for(const width of [1280,393]){
  assert.equal(json.includes('OMIT-ME'),false);
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
  assert.deepEqual(errors,[]);assert.deepEqual(external,[]);
- results.push({width,checks:['manual-import-ack','zero-null','conditional-text','encrypted-draft-reload','cancel','empty-save','no-implicit-attendance','cross-device-repreview','yq-new-report-consent-reset','download-copy-identical','reason-reimport-retains','export-reminder','originals-unchanged','no-horizontal-overflow'],realIPhone:false});await context.close();
+ results.push({width,checks:['single-open','ime-focus-three-fields','unknown-clear','manual-import-ack','zero-null','conditional-text','encrypted-draft-reload','cancel','empty-save','no-implicit-attendance','cross-device-repreview','yq-new-report-consent-reset','download-copy-identical','reason-reimport-retains','export-reminder','originals-unchanged','no-horizontal-overflow'],realIPhone:false});await context.close();
 }
 fs.writeFileSync(path.join(out,'result.json'),JSON.stringify(results,null,2));console.log(JSON.stringify(results));
 }finally{await browser.close();}

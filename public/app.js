@@ -1,4 +1,4 @@
-import { dashuFeedbackAnswers, dashuFeedbackState, prepareDashuFeedback, applyDashuFeedback, exportDashuFeedback, dashuExportFilename } from './core.js';
+import { dashuFeedbackAnswers, dashuFeedbackState, dashuFeedbackForm, applyDashuFeedback, exportDashuFeedback, dashuExportFilename } from './core.js';
 import { visitTrashState, applyVisitTrashAction, expiredVisitTrash, purgeExpiredVisitNotes } from './core.js';
 import { monthlyPlanningState, monthlyPlanningBasis, applyMonthlyPlanning } from './core.js';
 import { peopleBriefSourcePlan, peopleReadingRefreshDecision, validatePeopleBriefResult, currentPeopleReading, peopleReadingPresentation, peopleReadingRequest, preparePeopleReading, applyPeopleReading, planPeopleRelationshipReview, applyPeopleRelationshipReview, peopleAliasLayout, peopleAliasReviewAvailability, peopleRelationshipReviewAvailability, planPeopleAliasReview, applyPeopleAliasReview } from './relations.js';
@@ -4513,8 +4513,21 @@ document.addEventListener('click', event => {
   }
   if (updateHolding || busy || !payload) return;
   if(b.hasAttribute('data-typed-report'))return run(()=>openTypedReport(b));
-  if (b.hasAttribute('data-feedback-resume')) return run(()=>openMonthlyFeedback(payload.monthlyFeedbackDraft.analysisId,payload.monthlyFeedbackDraft.rowIndex));
-  if (b.hasAttribute('data-feedback-open')) return run(()=>openMonthlyFeedback(b.dataset.feedbackOpen,Number(b.dataset.feedbackRow)));
+  if (b.hasAttribute('data-feedback-open') || b.hasAttribute('data-feedback-resume')) {
+    const draft=b.hasAttribute('data-feedback-resume') ? payload.monthlyFeedbackDraft : null;
+    // Opening does not write. Avoid disabling and re-enabling every control on the page.
+    return openMonthlyFeedback(draft?.analysisId ?? b.dataset.feedbackOpen, draft?.rowIndex ?? Number(b.dataset.feedbackRow))
+      .catch(error=>{
+        if (!b.isConnected || !$('review').open) return toast(error.message);
+        let errorBox=b.parentElement.querySelector('[data-feedback-open-error]');
+        if (!errorBox) {
+          errorBox=document.createElement('p');errorBox.dataset.feedbackOpenError='';
+          errorBox.className='error';errorBox.setAttribute('role','alert');b.after(errorBox);
+        }
+        errorBox.textContent=error.message;
+        errorBox.scrollIntoView({block:'nearest'});
+      });
+  }
   if (b.hasAttribute('data-dashu-export-open')) return run(openDashuExport);
   if (b.hasAttribute('data-dashu-export-preview')) return run(()=>checkedReportExport(true,'preview'),'dashu-export-error');
   if (b.hasAttribute('data-dashu-export-download')) return run(()=>checkedReportExport(true,'download'),'dashu-export-error');
@@ -5054,13 +5067,16 @@ async function flushMonthlyFeedbackDraft() {
   ctx.chain=ctx.chain.catch(()=>{}).then(async()=>{
     if(generation!==ctx.generation)return;
     const guard=()=>{if(monthlyFeedbackContext!==ctx || key!==ctx.key || meta!==ctx.meta || !payload || payload.bundle!==ctx.bundle)throw new Error('草稿來源已變更，輸入仍保留於畫面。');};
-    guard(); await persist({...payload,monthlyFeedbackDraft:draft},{guard});
+    guard();
+    if(JSON.stringify(payload.monthlyFeedbackDraft)!==JSON.stringify(draft))await persist({...payload,monthlyFeedbackDraft:draft},{guard});
+    if(ctx!==monthlyFeedbackContext || generation!==ctx.generation)return;
     if($('monthly-feedback-draft-state'))$('monthly-feedback-draft-state').textContent='本機加密草稿已保存；尚未正式回報，也未同步到Mac。';
   });
   return ctx.chain;
 }
+  // An outstanding /version probe rechecks canAutoSync after await. A real exchange remains exclusive.
 async function openMonthlyFeedback(analysisId,rowIndex) {
-  if(!payload || !key || pendingLock || updateHolding || autoFetching || syncInProgress || monthlyFeedbackContext || editorContext || singleStoreContext || inlineTextContext || reminderContext || payload.draft || payload.inlineTextDraft || storedReminderDrafts().length || csvImport.hasPending())throw new Error('請先完成目前修改並等同步結束，再填回報。');
+  if(!payload || !key || pendingLock || updateHolding || document.hidden || syncInProgress || monthlyFeedbackContext || editorContext || singleStoreContext || inlineTextContext || reminderContext || payload.draft || payload.inlineTextDraft || storedReminderDrafts().length || csvImport.hasPending())throw new Error('請先完成目前修改並等同步結束，再填回報。');
   const analysisSource=monthlyAnalysisSources(payload.bundle).find(source=>source.id===analysisId);
   if(analysisSource?.format==='dashu.visit/2')return openDashuFeedback(analysisId,rowIndex);
   const draft=payload.monthlyFeedbackDraft;let plan,readOnly=false;
@@ -5086,7 +5102,7 @@ async function openMonthlyFeedback(analysisId,rowIndex) {
 async function closeMonthlyFeedback(discard=false) {
   const ctx=monthlyFeedbackContext;if(!ctx)return;
   if(discard){if(!confirm('只捨棄這份未完成回報草稿？已保存回報及所有原筆記保留。'))return;clearTimeout(ctx.timer);ctx.generation++;await ctx.chain.catch(()=>{});await persist({...payload,monthlyFeedbackDraft:null},{guard:()=>assertMonthlyFeedbackCurrent(ctx)});}
-  else await flushMonthlyFeedbackDraft();
+  else if(!ctx.readOnly)await flushMonthlyFeedbackDraft();
   clearTimeout(ctx.timer);monthlyFeedbackContext=null;$('monthly-analysis-dialog').close();render();
   if($('review').open)openVisitBrief(ctx.plan.storeId,{preservePosition:true});
   syncScheduler.wake();
@@ -5236,22 +5252,45 @@ function downloadMonthlyFeedbackExport() {
   download(JSON.stringify(result,null,2),`pharmacy-monthly-feedback-${result.channel}-${result.visitMonth}.json`,'application/json');toast('已產生分析回報下載，請核對實際存好；未自動傳送。');
 }
 $('monthly-analysis-dialog').addEventListener('submit',event=>{if(event.target.id==='monthly-feedback-form')void saveMonthlyFeedback(event);});
-$('monthly-analysis-dialog').addEventListener('input',event=>{
-  if(!monthlyFeedbackContext || !event.target.matches('#monthly-feedback-date,#monthly-feedback-notes,[data-feedback-answer],[data-dashu-input]'))return;
-  if(monthlyFeedbackContext.plan.format==='dashu.visit/2')updateDashuControls();
-  const ctx=monthlyFeedbackContext;clearTimeout(ctx.timer);if(event.isComposing)return;ctx.timer=setTimeout(()=>{void flushMonthlyFeedbackDraft().catch(error=>{if($('monthly-feedback-error'))$('monthly-feedback-error').textContent='草稿保存失敗：'+error.message+'；請保留畫面並重試。';});},350);
+function scheduleFeedbackDraft(ctx) {
+  clearTimeout(ctx.timer);
+  const generation=++ctx.generation;
+  const status=$('monthly-feedback-draft-state');
+  if(status)status.textContent='編輯中，尚未保存最新輸入。';
+  ctx.timer=setTimeout(()=>{
+    if(ctx!==monthlyFeedbackContext || generation!==ctx.generation || ctx.composing)return;
+    void flushMonthlyFeedbackDraft().catch(error=>{
+      if(ctx===monthlyFeedbackContext && generation+1===ctx.generation && status)
+        status.textContent='草稿保存失敗：'+error.message+'；請保留畫面並重試。';
+    });
+  },500);
+}
+// The global run() lock disables the focused textarea, dismissing the iOS IME.
+// Coalesce compositionend and the final input, including browsers that omit either input.
+for(const type of ['compositionstart','compositionend','input'])$('monthly-analysis-dialog').addEventListener(type,event=>{
+  const ctx=monthlyFeedbackContext;
+  if(!ctx || ctx.readOnly || !event.target.matches('#monthly-feedback-date,#monthly-feedback-notes,[data-feedback-answer],[data-dashu-input]'))return;
+  if(type==='compositionstart'){
+    ctx.composing=true;clearTimeout(ctx.timer);ctx.generation++;return;
+  }
+  if(type==='compositionend')ctx.composing=false;
+  if(ctx.composing || event.isComposing)return;
+  if(event.target.matches('input[data-dashu-input][type="radio"]'))updateDashuControls();
+  scheduleFeedbackDraft(ctx);
 });
 $('monthly-analysis-dialog').addEventListener('click',event=>{
-  if(monthlyFeedbackContext?.plan.format!=='dashu.visit/2' || monthlyFeedbackContext.readOnly)return;
+  const ctx=monthlyFeedbackContext;
+  if(!ctx)return;
+  if(event.target.closest('[data-feedback-close]'))return void run(()=>closeMonthlyFeedback(false),'monthly-feedback-error');
+  if(event.target.closest('[data-feedback-discard]'))return void run(()=>closeMonthlyFeedback(true),'monthly-feedback-error');
+  if(ctx.plan.format!=='dashu.visit/2' || ctx.readOnly)return;
   const clear=event.target.closest('[data-dashu-clear]'),unknown=event.target.closest('[data-dashu-unknown]');
   if(clear)clearDashuAnswer(Number(clear.dataset.dashuClear));
   if(unknown) {
     unknown.setAttribute('aria-pressed',String(unknown.getAttribute('aria-pressed')!=='true'));
     updateDashuControls();
   }
-  if(clear||unknown)void run(flushMonthlyFeedbackDraft,'monthly-feedback-error');
-  if(event.target.closest('[data-feedback-close]'))void run(()=>closeMonthlyFeedback(false),'monthly-feedback-error');
-  if(event.target.closest('[data-feedback-discard]'))void run(()=>closeMonthlyFeedback(true),'monthly-feedback-error');
+  if(clear||unknown)scheduleFeedbackDraft(ctx);
 });
 $('monthly-analysis-dialog').addEventListener('cancel',event=>{if(monthlyFeedbackContext){event.preventDefault();void run(()=>closeMonthlyFeedback(false),'monthly-feedback-error');}});
 
@@ -5296,7 +5335,7 @@ function updateDashuControls() {
 function openDashuFeedback(analysisId,rowIndex) {
   const draft=payload.monthlyFeedbackDraft;let plan,readOnly=false;
   if(draft && (draft.format!=='dashu-feedback-draft-1' || draft.analysisId!==analysisId || draft.rowIndex!==rowIndex))throw new Error('另有未完成回報草稿，請先處理；不覆蓋。');
-  try{plan=prepareDashuFeedback(payload.bundle,analysisId,rowIndex);}catch(error){
+  try{plan=dashuFeedbackForm(payload.bundle,analysisId,rowIndex);}catch(error){
     if(!draft)throw error;
     const source=monthlyAnalysisSources(payload.bundle).find(s=>s.id===analysisId),match=source?.assignments[rowIndex];if(!match?.storeId)throw error;
     plan={format:'dashu.visit/2',analysisId,rowIndex,storeId:match.storeId,storeName:match.name,salesMonth:source.period,visitMonth:source.visitMonth,questions:draft.questions};readOnly=true;
@@ -5358,6 +5397,3 @@ async function deliverDashuExport(copy) {
   }
 }
 $('monthly-analysis-dialog').addEventListener('change',event=>{if(event.target.id==='dashu-export-source'){dashuExportPreview=null;$('dashu-export-preview').innerHTML='';if($('dashu-export-check'))$('dashu-export-check').textContent='範圍已變更，請重新預覽。';}});
-$('monthly-analysis-dialog').addEventListener('compositionend',event=>{if(monthlyFeedbackContext?.plan.format==='dashu.visit/2' && event.target.matches('[data-dashu-input],#monthly-feedback-notes'))void run(flushMonthlyFeedbackDraft,'monthly-feedback-error');});
-
-$('monthly-analysis-dialog').addEventListener('compositionstart',event=>{if(monthlyFeedbackContext?.plan.format==='dashu.visit/2' && event.target.matches('[data-dashu-input],#monthly-feedback-notes'))clearTimeout(monthlyFeedbackContext.timer);});
