@@ -573,3 +573,8 @@ img { max-inline-size:100%; height:auto; }
 #monthly-feedback-form .check { display: flex; align-items: center; gap: .6rem; }
 #monthly-feedback-form .check input { flex: none; }
 #monthly-feedback-form textarea { font-size: max(16px, 1rem); }
+
+.health-audit .audit-copy.audit-warning{color:#954300;background:#fff5e6;padding:10px}
+.health-audit .audit-critical{color:#a41b19;background:#fff0ef;padding:10px;font-weight:700}
+.health-audit .audit-critical span{color:inherit}
+.health-audit:has(.audit-critical){border-left-color:#b42318}

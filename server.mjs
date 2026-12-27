@@ -230,8 +230,52 @@ export function createScheduledRecoveryStore({ dataDir, getSnapshot, now = Date.
   return { status: inspect, configure, stage: acceptStage, tick, download, recognizesBackup };
 }
 
+// Read only the mirror's verification result. A mounted disk or a local ZIP alone
+// cannot establish off-device coverage. Never return paths or digests to clients.
+export function externalCopyStatus(dataDir, receipt) {
+  const root = path.join(path.dirname(dataDir), 'PharmacyWeeklyRecovery');
+  const runs = path.join(root, 'runs');
+  function check(file, directory = false) {
+    const st = fs.lstatSync(file);
+    if (!(directory ? st.isDirectory() : st.isFile()) || (st.mode & 0o077) ||
+        (process.getuid && st.uid !== process.getuid())) throw Error('Invalid evidence');
+    return st;
+  }
+  function read(file) {
+    if (check(file).size > 262144) throw Error('Oversize evidence');
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  }
+  try {
+    check(root, true);
+    check(runs, true);
+    const status = read(path.join(runs, 'external-status.json'));
+    if (status.status === 'waiting-drive') return 'waiting-drive';
+    if (status.status === 'blocked') return 'blocked';
+    if (status.status !== 'verified' || !Array.isArray(status.verified)) return 'unknown';
+    const checked = Date.parse(status.checkedAt);
+    if (!(checked >= Date.parse(receipt.completedAt) && checked <= Date.now())) return 'pending';
+    for (const item of status.verified) {
+      if (item?.dataVersion !== receipt.dataVersion || !['matched', 'copied'].includes(item.action) ||
+          !/^[a-f0-9]{64}$/.test(item.sha256) || !/^\d{14}_v\d+\.\d+\.\d+_data\d+_full-recovery_[a-f0-9]{8}\.zip$/.test(item.file) ||
+          !item.file.includes('_v' + receipt.programVersion + '_data' + receipt.dataVersion + '_')) continue;
+      try {
+        const dir = path.join(runs, item.file.slice(0, -4));
+        check(dir, true);
+        const result = read(path.join(dir, 'result.json'));
+        if (result.success === true && result.zipReadbackVerified === true &&
+            result.publishedAt === receipt.completedAt && result.dataVersion === receipt.dataVersion &&
+            result.programVersion === receipt.programVersion && result.zipSHA256 === item.sha256 &&
+            result.zip === path.join(root, 'packages', item.file) &&
+            result.finalPreflight?.sourceSHA256 === receipt.sourceSHA256 &&
+            result.finalPreflight?.backupSHA256 === receipt.backupSHA256) return 'verified';
+      } catch { /* A different package can have the same data version. */ }
+    }
+    return 'pending';
+  } catch { return 'unknown'; }
+}
+
 export function recoveryProtectionMetadata(dataDir, snapshot, weekly, recognizesBackup) {
-  let formalAt = null, syncSnapshot = null, recoveryPackage = null;
+  let externalCopy = null, formalAt = null, syncSnapshot = null, recoveryPackage = null;
   if (snapshot.envelope) {
     try { formalAt = fs.statSync(path.join(dataDir, 'snapshot.json')).mtime.toISOString(); } catch {}
     try {
@@ -256,6 +300,7 @@ export function recoveryProtectionMetadata(dataDir, snapshot, weekly, recognizes
             Number.isSafeInteger(receipt.dataVersion) && receipt.dataVersion > 0 &&
             typeof receipt.completedAt === 'string' && Number.isFinite(Date.parse(receipt.completedAt))) {
           const evidence = recognizesBackup(receipt);
+          if (evidence) externalCopy = externalCopyStatus(dataDir, receipt);
           if (evidence) recoveryPackage = { version: receipt.dataVersion, at: receipt.completedAt,
             programVersion: receipt.programVersion,
             ...(evidence.backupSavedAt ? { backupSavedAt: evidence.backupSavedAt } : {}),
@@ -264,7 +309,8 @@ export function recoveryProtectionMetadata(dataDir, snapshot, weekly, recognizes
       }
     } catch {}
   }
-  return { formalAt, syncSnapshot, recoveryPackage };
+  return { formalAt, syncSnapshot, recoveryPackage,
+    externalCopy: recoveryPackage ? externalCopy : null };
 }
 export const isLoopback = address => ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(address);
 export function isPrivate(address = '') {
