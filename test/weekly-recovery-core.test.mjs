@@ -188,3 +188,20 @@ test('health treats newer data before the next weekly schedule as informational,
   const initial = core.readonlyHealthAudit({ ...healthInput, weeklyBackup: weeklyHealth(0, { lastSuccess: null, status: 'waiting-current-copy', due: true }) });
   assert.equal(healthCheck(initial, 'backup-age').level, 'warning'); assert.equal(healthCheck(initial, 'weekly-backup').level, 'warning');
 });
+
+test('backup alerts distinguish optional exports, overdue jobs and external verification', () => {
+  const audit = (age, externalCopy, status = 'success', offline = false) => core.readonlyHealthAudit({
+    ...healthInput, offline, weeklyBackup: weeklyHealth(age, { status, protection: { recoveryPackage: { version: 12 }, externalCopy } })
+  });
+  const fresh = audit(healthWeek, 'waiting-drive');
+  assert.match(healthCheck(fresh,'backup-age').text, /選用/);
+  assert.doesNotMatch(healthCheck(fresh,'backup-age').text, /超過/);
+  assert.equal(fresh.attention, 1);
+  assert.equal(healthCheck(fresh,'weekly-backup').critical, false);
+  for (const state of ['waiting-drive','blocked','pending',undefined])
+    assert.equal(healthCheck(audit(1,state),'external-copy').level,'warning');
+  assert.equal(healthCheck(audit(1,'verified'),'external-copy').level,'ok');
+  assert.equal(healthCheck(audit(1,'verified','success',true),'external-copy').level,'info');
+  assert.equal(healthCheck(audit(healthWeek+1,'verified'),'weekly-backup').critical,true);
+  assert.equal(healthCheck(audit(1,'verified','failed'),'weekly-backup').critical,true);
+});

@@ -114,3 +114,30 @@ test('manual package needs completed local evidence and survives stage rotation 
   write(file, result); fs.chmodSync(file, 0o644); assert.equal(read(), null);
   assert.deepEqual(fs.readFileSync(state), original);
 });
+
+test('mirror confirmation must match the exact published package and readback', async t => {
+  const { externalCopyStatus } = await import('../server.mjs');
+  const base = fs.mkdtempSync(path.join(os.tmpdir(),'mirror-audit-'));
+  t.after(() => fs.rmSync(base, {recursive:true, force:true}));
+  const root = path.join(base,'PharmacyWeeklyRecovery'), runs = path.join(root,'runs');
+  const name = '20261211233447_v1.5.126_data7_full-recovery_abcdef12';
+  const dir = path.join(runs,name);
+  fs.mkdirSync(dir,{recursive:true,mode:0o700});
+  const receipt = {programVersion:'1.5.126',dataVersion:7,completedAt:'2020-01-01T00:00:00Z',sourceSHA256:'a'.repeat(64),backupSHA256:'b'.repeat(64)};
+  const item = {file:name+'.zip',sha256:'c'.repeat(64),dataVersion:7,action:'matched'};
+  const result = { ...receipt, success:true,zipReadbackVerified:true,publishedAt:receipt.completedAt,
+    zipSHA256:item.sha256,zip:path.join(root,'packages',item.file),finalPreflight:receipt };
+  const write = (file,value) => fs.writeFileSync(file,JSON.stringify(value),{mode:0o600});
+  write(path.join(dir,'result.json'),result);
+  const read = () => externalCopyStatus(path.join(base,'data'),receipt);
+  const file=path.join(runs,'external-status.json');
+  assert.equal(read(),'unknown');
+  write(file,{status:'waiting-drive'}); assert.equal(read(),'waiting-drive');
+  const status={status:'verified',checkedAt:'2020-01-02T00:00:00Z',verified:[item]};
+  write(file,status); assert.equal(read(),'verified');
+  for (const change of [{sha256:'d'.repeat(64)},{dataVersion:6},{file:'../'+item.file}]) {
+    write(file,{...status,verified:[{...item,...change}]}); assert.equal(read(),'pending');
+  }
+  write(file,{...status,checkedAt:'2019-12-31T00:00:00Z'}); assert.equal(read(),'pending');
+  write(file,status);fs.chmodSync(file,0o644);assert.equal(read(),'unknown');
+});

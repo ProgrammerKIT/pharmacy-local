@@ -1198,16 +1198,18 @@ async function openWorkspace() {
   queueInsightScan(); requestNearbyPosition();
 }
 function currentHealthAudit() {
+  const report = activeView === 'sync' ? protectionReport : null;
+  const auditWeekly = report?.weekly ?? weeklyState;
   const pending = pendingSyncSummary();
-  return readonlyHealthAudit({ pendingCount: pending.count, pendingUnknown: pending.unknown, conflicts: records.filter(record => record.conflict).length, identityPending: all('store').filter(storeIdentityPending).length, lastSync: payload.lastSync, lastBackup: payload.lastBackupExport, weeklyBackup: weeklyState?.config?.vaultId === payload.bundle?.vaultId ? weeklyState : null, appVersion: APP_VERSION, macVersion: macProgram?.version || '', now: Date.now() });
+  return readonlyHealthAudit({ pendingCount: pending.count, pendingUnknown: pending.unknown, conflicts: records.filter(record => record.conflict).length, identityPending: all('store').filter(storeIdentityPending).length, lastSync: payload.lastSync, lastBackup: payload.lastBackupExport, weeklyBackup: auditWeekly?.config?.vaultId === payload.bundle?.vaultId ? auditWeekly : null, offline: !!report?.offline, appVersion: APP_VERSION, macVersion: macProgram?.version || '', now: Date.now() });
 }
 function renderHealthAudit() {
   if (!payload || !$('health-audit-list')) return;
   const audit = currentHealthAudit(), last = payload.lastHealthAudit ? dateText(payload.lastHealthAudit) : '尚未完成定期健檢';
   $('health-audit-card').dataset.state = audit.state;
-  $('health-audit-title').textContent = audit.state === 'healthy' ? '唯讀健檢正常' : audit.state === 'partial' ? '唯讀健檢完成，部分狀態待連線確認' : `${audit.attention} 項需要查看`;
+  $('health-audit-title').textContent = audit.state === 'healthy' ? '唯讀健檢正常' : audit.state === 'partial' ? '唯讀健檢完成，請參閱下方資訊' : `${audit.attention} 項需要查看`;
   $('health-audit-time').textContent = `最近定期健檢：${last}。每 7 天在 App 開啟時自動重做，也可立即手動重做。`;
-  $('health-audit-list').innerHTML = audit.checks.map(check => `<li class="audit-${esc(check.level)}"><span aria-hidden="true">${check.level === 'ok' ? '✓' : check.level === 'info' ? '○' : '!'}</span>${esc(check.text)}</li>`).join('');
+  $('health-audit-list').innerHTML = audit.checks.map(check => `<li class="audit-${esc(check.level)}${check.critical ? ' audit-critical' : ''}${check.code === 'external-copy' ? ' audit-copy' : ''}"><span aria-hidden="true">${check.level === 'ok' ? '✓' : check.level === 'info' ? '○' : '!'}</span>${esc(check.text)}</li>`).join('');
 }
 async function runPeriodicHealthAudit(force = false) {
   if (!payload) return;
@@ -4175,7 +4177,7 @@ async function refreshProtectionVersions() {
   } catch (error) {
     if (isCurrent()) protectionReport = { ...protectionReport, offline: true, readIssue: error.code };
   } finally {
-    if (isCurrent()) { protectionCheck = null; renderProtectionVersions(); }
+    if (isCurrent()) { protectionCheck = null; renderProtectionVersions(); renderHealthAudit(); }
   }
 }
 

@@ -1336,7 +1336,7 @@ export function readonlyHealthAudit(input) {
   const manualBackup = backupAge === null ? { code: 'backup-age', level: 'warning', text: '這台裝置尚無由 App 匯出加密備份的紀錄。' } : backupAge > week ? { code: 'backup-age', level: 'warning', text: '最近由 App 匯出加密備份已超過 7 天。' } : { code: 'backup-age', level: 'ok', text: '最近 7 天內曾由 App 匯出加密備份。' };
   if (recentWeekly && manualBackup.level === 'warning') {
     manualBackup.level = 'info';
-    manualBackup.text = (backupAge === null ? '這台裝置尚無手動匯出加密備份的紀錄。' : '最近手動匯出加密備份已超過 7 天。') + '最近 7 天內另有每週自動備份成功紀錄；不代表已另存離機副本。';
+    manualBackup.text = '手動匯出為選用功能。最近 7 天內已有自動備份成功紀錄。';
   }
   checks.push(manualBackup);
   if (weekly) {
@@ -1353,7 +1353,20 @@ export function readonlyHealthAudit(input) {
         level = 'info'; text += `Mac 目前版本 ${weekly.sourceVersion} 較新，等待下一次排程；最近成功備份尚未涵蓋此版本。`;
       }
     }
-    checks.push({ code: 'weekly-backup', level, text: text + 'Mac 上的保存不等於離機備份，也不代表未同步的手機資料已包含。' });
+    const critical = weekly.status === 'failed' || (sameWeeklyConfig && weeklyAge > week);
+    checks.push({ code: 'weekly-backup', level, critical, text: text + ' Mac 上的保存不等於離機備份。未同步的手機資料不包含在內。' });
+    const pack = weekly.protection?.recoveryPackage;
+    if (input.offline) {
+      checks.push({ code: 'external-copy', level: 'info', text: '目前無法連線核對外接碟副本。連回 Mac 後再檢查。' });
+    } else if (pack?.version > 0) {
+      const copy = weekly.protection.externalCopy;
+      const message = copy === 'verified' ? '外接碟副本已通過 SHA-256 核對。' :
+        copy === 'blocked' ? '外接碟複製或核對受阻，請檢查磁碟空間與存取權限。' :
+        copy === 'waiting-drive' ? '尚未確認離機副本。請接上備份外接碟，等待自動複製與核對。' :
+        '尚未取得相符的外接碟核對紀錄。請接上備份外接碟，稍後重新檢查。';
+      checks.push({ code: 'external-copy', level: copy === 'verified' ? 'ok' : 'warning',
+        text: `完整復原包（資料 ${pack.version}）· ${message}` });
+    }
   }
   if (!input.macVersion) checks.push({ code: 'program', level: 'info', text: 'Mac 程式版本尚待連線確認。' });
   else checks.push(input.macVersion === input.appVersion ? { code: 'program', level: 'ok', text: `本機與 Mac 程式版本一致（v${input.appVersion}）。` } : { code: 'program', level: 'warning', text: `版本不一致：本機 v${input.appVersion}，Mac v${input.macVersion}。` });
