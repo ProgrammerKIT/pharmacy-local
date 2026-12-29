@@ -932,6 +932,7 @@ function validateExternalCSVSources(sources,seen) {
 }
 export function validData(type, d) {
   if (!plain(d)) return false;
+  if (d.readingIdentities!==undefined&&(type!=='source'||!plain(d.readingIdentities)||!supervisionKeys(d,['file','list','blob','batch','rows','headers','encoding','delimiter','readingIdentities'])))return false;
   if (d.externalCSV !== undefined && (type !== 'source' || !validExternalCSV(d.externalCSV) || Object.keys(d).some(k=>!['file','list','batch','blob','rows','headers','encoding','delimiter','externalCSV'].includes(k)))) return false;
   if (d.monthlyPlanning !== undefined && (type !== 'source' || !validMonthlyPlanning(d.monthlyPlanning) || Object.keys(d).some(k=>!['file','list','blob','batch','rows','headers','encoding','delimiter','monthlyPlanning'].includes(k)))) return false;
   if (d.nearbyCoordinate !== undefined && (type !== 'source' || !validNearbyCoordinate(d.nearbyCoordinate) || Object.keys(d).some(k => !['file','list','blob','batch','rows','headers','encoding','delimiter','nearbyCoordinate'].includes(k)))) return false;
@@ -1108,6 +1109,7 @@ function validateBundleContents(b) {
   validateMonthlyPlanningSources(b,sourceEntities,storeEntities);
   validatePeopleRelationshipReviews(sourceEntities, b);
   validatePeopleAliasReviews(sourceEntities,b);
+  validateReadingIdentities(sourceEntities,b);
   validateSupervisorReviews(b, seen);
   validateStoreMergeProvenance(b, seen);
   validateCSVExclusionEvents(sourceEntities);
@@ -3507,4 +3509,62 @@ export function exportDashuFeedback(bundle,analysisId,{appVersion,at=new Date().
 }
 export function dashuExportFilename(result) {
   return `大樹_拜訪回報_${result.period.replace('-','')}_${attendanceTaipeiDate(result.exported_at).replaceAll('-','')}.json`;
+}
+
+// A manual identity only links reading members. It never edits a note, an
+// interpretation, a relationship decision, or the input to a scheduled reading.
+function validateReadingIdentities(sources,bundle){
+  for(const op of sources.values()){
+    const e=op.data.readingIdentities;
+    if(!e)continue;
+    if(!supervisionKeys(e,['format','at','decisions'])||e.format!=='reading-identities-1'||e.at!==op.at||
+       !Array.isArray(e.decisions)||!e.decisions.length||e.decisions.length>500||
+       JSON.stringify(e)!==dec.decode(unb64(bundle.blobs[op.data.blob]||'')))throw Error('人物裁定原件不一致。');
+    const seen=new Set(),labels=new Map();
+    for(const d of e.decisions){
+      if(!supervisionKeys(d,['code','storeId','label','refs'])||!supervisionText(d.code,40)||seen.has(d.code)||
+        !supervisionText(d.label,100)||!supervisionText(d.storeId,100)||!Array.isArray(d.refs)||d.refs.length<2||d.refs.length>100)throw Error('人物裁定格式錯誤。');
+      seen.add(d.code);
+      const unique=new Set();
+      for(const ref of d.refs){
+        const doc=sources.get(ref?.[0])?.data.peopleReading;
+        if(!Array.isArray(ref)||ref.length!==2||!Number.isInteger(ref[1])||!doc||doc.storeId!==d.storeId||!doc.result.people[ref[1]])throw Error('人物裁定來源錯誤。');
+        const k=JSON.stringify(ref);
+        if(unique.has(k)||labels.has(k)&&labels.get(k)!==d.label)throw Error('人物裁定重複或不一致。');
+        unique.add(k);labels.set(k,d.label);
+      }
+    }
+  }
+}
+export async function appendReadingIdentities(bundle,decisions,device){
+  const event={format:'reading-identities-1',at:new Date().toISOString(),decisions:structuredClone(decisions)};
+  const bytes=enc.encode(JSON.stringify(event)),blob=await hashBytes(bytes),next=structuredClone(bundle);
+  next.blobs[blob]=b64(bytes);
+  const op=revision('source',uuid(),{file:'人物顯示裁定.json',list:'人物顯示裁定',blob,batch:uuid(),rows:decisions.length,headers:[],encoding:'UTF-8',delimiter:'',readingIdentities:event},[],device);
+  op.at=event.at;
+  next.ops.push(op);
+  if(enc.encode(JSON.stringify(next)).length>MAX_BYTES)throw Error('已達容量上限。');
+  return validateBundle(next);
+}
+export function readingIdentities(bundle,storeId){
+  const groups=new Map(),sources=new Map();
+  for(const o of bundle.ops)if(o.type==='source'&&o.data.peopleReading?.storeId===storeId)sources.set(o.entity,o.data.peopleReading.result.people);
+  for(const o of bundle.ops)for(const d of o.data?.readingIdentities?.decisions||[]){
+    if(d.storeId!==storeId)continue;
+    const key=JSON.stringify([o.entity,d.label]);
+    if(!groups.has(key))groups.set(key,{label:d.label,codes:[],refs:new Map(),at:o.at});
+    const g=groups.get(key);
+    g.codes.push(d.code);
+    for(const [id,index] of d.refs)g.refs.set(JSON.stringify([id,index]),sources.get(id)[index]);
+  }
+  return [...groups.values()];
+}
+export function readingIdentityMatch(groups,readingId,index,person){
+  // A different AI interpretation may reuse a label only with continuity
+  // of evidence, never just a name or a role.
+  const hits=groups.filter(g=>g.refs.has(JSON.stringify([readingId,index]))||
+    [...g.refs.values()].some(p=>p.name===person.name&&p.kind===person.kind&&
+      p.items.some(i=>i.evidence.some(e=>person.items.some(j=>j.evidence.some(f=>
+        e.visitId===f.visitId&&e.revisionId===f.revisionId&&e.quote===f.quote))))));
+  return hits.length===1?hits[0]:null;
 }

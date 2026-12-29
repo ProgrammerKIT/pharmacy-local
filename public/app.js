@@ -1,3 +1,4 @@
+import {readingIdentities, readingIdentityMatch, appendReadingIdentities} from './core.js';
 import { dashuFeedbackAnswers, dashuFeedbackState, dashuFeedbackForm, applyDashuFeedback, exportDashuFeedback, dashuExportFilename } from './core.js';
 import { visitTrashState, applyVisitTrashAction, expiredVisitTrash, purgeExpiredVisitNotes } from './core.js';
 import { monthlyPlanningState, monthlyPlanningBasis, applyMonthlyPlanning } from './core.js';
@@ -1307,6 +1308,7 @@ function lockNow(reopen = !document.hidden) {
   clearWeeklySetup(); $('weekly-dialog')?.close(); weeklyState = null; if ($('weekly-status')) $('weekly-status').textContent = '解鎖後檢查自動備份狀態。';
   protectionCheck = null; protectionReport = null;
   if($('people-card-report'))$('people-card-report').textContent='';
+  if($('identity-input')){identityPreview=null;$('identity-save').hidden=true;$('identity-input').value='';$('identity-version').value='';$('identity-result').textContent='';}
   clearRecoveryExport();
   $('recovery-export-dialog').close();
   syncScheduler.pause();
@@ -2280,11 +2282,149 @@ function peopleReadingCardsHTML(storeId,view,selection=null,collect=null) {
     const pending=unit.group&&!approved;
     const reviewed=approved||peopleConfirmedMemoryHTML(view,unit.indices.map((index,i)=>({person:people[i],index})));
     const section=unit.kind!=='local'?unit.kind:pending?'candidate':reviewed?'confirmed':selection||view.mode==='manual'?'review':'local';
-    return {section,names:people.map(p=>p.name),people,html:unitHTML(unit),readingId:view.readingId,selection};
+    return {indices:unit.indices,group:unit.group,approved,blocked:unit.state?.conflict||['pending','rejected'].includes(unit.state?.status),section,names:people.map(p=>p.name),people,html:unitHTML(unit),readingId:view.readingId,selection};
   });
   if(collect){collect.push(...rows);return otherConfirmed;}
   return otherConfirmed+peopleCardSections(rows);
 }
+function identityHistory(storeId){
+  const groups=readingIdentities(payload.bundle,storeId);
+  if(!groups.length)return '';
+  return '<details><summary>人工顯示裁定與當時原句 · '+groups.length+' 組</summary><p>同店、同稱呼並有相同原句版本才延續顯示。來源無法對應時保留歷史，另行核對。</p>'+groups.map(g=>'<h4>'+esc(g.label)+' · '+esc(g.codes.join('、'))+'</h4>'+[...g.refs.values()].map(p=>'<small>'+esc(p.name)+'</small>'+peopleEvidenceHTML(p.items.flatMap(i=>i.evidence))).join('')).join('')+'</details>';
+}
+function linkedReadingRows(storeId,rows,bundle=payload.bundle){
+  const rules=readingIdentities(bundle,storeId);
+  if(!rules.length)return rows;
+  const owners=new Map();
+  for(const rule of rules){
+    for(const name of new Set([...rule.refs.values()].map(p=>p.name))){
+      if(owners.has(name)){owners.get(name).blocked=true;rule.blocked=true;}
+      else owners.set(name,rule);
+    }
+  }
+  const assigned=new Map();
+  for(const row of rows){
+    const hits=row.people.map((p,i)=>readingIdentityMatch(rules,row.readingId,row.indices[i],p));
+    const rule=hits[0];
+    if(row.blocked||!rule||!hits.every(g=>g===rule)){
+      for(const g of hits)if(g)g.blocked=true;
+      continue;
+    }
+    if(!assigned.has(rule))assigned.set(rule,[]);
+    assigned.get(rule).push(row);
+  }
+  const used=new Set(),out=[];
+  for(const [g,matches] of assigned){
+    if(g.blocked)continue;
+    const people=matches.flatMap(r=>r.people),names=[...new Set(people.map(p=>p.name))];
+    const summaries=[],details=[],seen=new Set();
+    for(const row of matches){
+      used.add(row);
+      for(const [i,p] of row.people.entries()){
+        const ix=row.indices[i],view={readingId:row.readingId},confirmed=peopleConfirmedMemoryHTML(view,[{person:p,index:ix}]);
+        if(confirmed)summaries.push(confirmed);
+        const sig=JSON.stringify(p);
+        if(seen.has(sig)&&!p.items.some(item=>item.category==='relationship'))continue;
+        seen.add(sig);
+        const title=({local:'本店',historical:'歷史',mentioned:'其他門市提及',uncertain:'原稱呼待釐清'})[p.kind]||'原紀錄';
+        const body=p.items.map((item,j)=>item.category==='relationship'?peopleRelationshipHTML(storeId,view,p,ix,item,j):
+          '<p>'+esc(item.text)+'</p>'+peopleEvidenceHTML(item.evidence)).join('');
+        details.push('<h4>'+esc(title+' · '+p.name)+'<small> · '+esc(row.readingId.slice(0,8))+'</small></h4>'+body);
+      }
+    }
+    const memory=people.flatMap(p=>p.items).find(i=>i.category==='interaction')||people.flatMap(p=>p.items).find(i=>i.category!=='relationship');
+    for(const row of matches)if(row.group&&row.approved){
+      details.push('<details class="reading-version-controls"><summary>原版本連結與審核操作</summary>'+row.html+'</details>');
+    }
+    const summary=[...new Set(summaries)].join('')||'<span>'+esc(memory?.text||'點開查看背景與關係紀錄')+'</span>';
+    const html='<details class="people-reading-person" data-identity-count="'+g.codes.length+'" data-reading-key="'+esc('identity:'+g.label)+'" data-reading-person="'+esc(g.label)+'" data-reading-aliases="'+esc(JSON.stringify(names))+'"><summary><strong>'+esc(g.label)+'</strong>'+summary+'</summary><div><small>已人工確認同一人 · '+esc(g.codes.join('、'))+' · '+esc(dateText(g.at))+'</small>'+details.join('')+'<div class="people-formal-relations"></div></div></details>';
+    out.push({people,names,html,section:matches.some(r=>['historical','mentioned'].includes(r.section))&&!people.some(p=>p.kind==='local')?matches[0].section:'confirmed'});
+  }
+  return [...out,...rows.filter(r=>!used.has(r))];
+}
+function identityPlan(bundle,text,cache=new Map()){
+  const stores=all('store'),labels=new Map();
+  const plans=text.trim().split(/\r?\n/).map(line=>{
+    const [code,store,label,...names]=line.split('|').map(x=>x.trim());
+    const fail=why=>{throw Error((code||'未編號')+' · '+why);};
+    const found=stores.filter(s=>s.name===store&&!s.conflict);
+    if(found.length!==1||!label||!names.length||names.includes('')||new Set(names).size!==names.length)fail('請確認門市、名稱和欄位。');
+    const storeId=found[0].id;
+    if(!cache.has(storeId)){
+      const saved=peopleReadingPresentation(bundle,storeId);
+      if(!saved.current||saved.conflict||peopleReadingRefreshDecision(bundle,storeId).needed)fail('速覽尚未更新或有衝突。');
+      const rows=[];
+      for(const panel of saved.panels)if(!saved.heads.some(s=>s.id===panel.source.id))
+        peopleReadingCardsHTML(storeId,{readingId:panel.source.id,result:panel.source.peopleReading.result},panel,rows);
+      peopleReadingCardsHTML(storeId,{readingId:saved.current.id,result:saved.current.peopleReading.result},null,rows);
+      cache.set(storeId,{rows,current:saved.current.id,prior:readingIdentities(bundle,storeId)});
+    }
+    const {rows,current,prior}=cache.get(storeId);
+    const hits=rows.filter(row=>row.names.some(n=>names.includes(n)));
+    if(prior.some(g=>g.label===label||[...g.refs.values()].some(p=>names.includes(p.name))))fail('已有裁定，請勿重複寫入。');
+    if(hits.some(row=>row.blocked))fail('已有否定、撤回或衝突。');
+    const latest=hits.filter(r=>r.readingId===current);
+    if(latest.length!==1||names.length>1&&latest[0].names.length!==names.length||!names.every(n=>latest[0].names.includes(n)))fail('目前候選組與裁定不符。');
+    if(names.length===1&&(hits.length<2||hits.some(r=>r.names.filter(n=>n===names[0]).length!==1)))fail('跨版本來源數不符。');
+    if(names.length>1&&latest[0].section!=='candidate'&&!latest[0].group)fail('並非候選組。');
+    const refs=hits.flatMap(row=>row.indices.flatMap((i,j)=>names.includes(row.names[j])||row.approved?[[row.readingId,i]]:[]));
+    const lk=JSON.stringify([storeId,label]);
+    if(!labels.has(lk))labels.set(lk,[]);
+    labels.get(lk).push(refs.map(r=>JSON.stringify(r)));
+    return {code,storeId,label,refs};
+  });
+  for(const parts of labels.values()){
+    const linked=new Set(parts.shift());
+    while(parts.length){
+      const index=parts.findIndex(list=>list.some(ref=>linked.has(ref)));
+      if(index<0)throw Error('同名但無共同來源。');
+      for(const ref of parts.splice(index,1)[0])linked.add(ref);
+    }
+  }
+  return plans;
+}
+let identityPreview=null;
+async function saveIdentityPlan(commit=false){
+  const before=payload,session=key,version=$('identity-version').value,text=$('identity-input').value;
+  const guard=()=>{
+    if(editorContext||singleStoreContext||inlineTextContext||reminderContext||backupPreview||insightsPreview||attendancePrompt||csvImport.hasPending()||!before||!session||payload!==before||key!==session||pendingLock||document.hidden||syncInProgress||updateHolding||before.dirty||String(before.serverVersion)!==version||$('identity-input').value!==text||$('identity-version').value!==version)throw Error('請先同步並核對資料版本。');
+  };
+  guard();
+  const cache=new Map(),decisions=identityPlan(before.bundle,text,cache);
+  const bundle=await appendReadingIdentities(before.bundle,decisions,before.device);
+  guard();
+  const stores=new Set(decisions.map(d=>d.storeId));
+  for(const [storeId,{rows}] of cache){
+    const linked=linkedReadingRows(storeId,rows,bundle);
+    const template=document.createElement('template');
+    template.innerHTML=peopleCardSections(linked);
+    const cards=[...template.content.querySelectorAll('[data-identity-count]')];
+    for(const d of decisions.filter(d=>d.storeId===storeId)){
+      if(!cards.some(c=>c.dataset.readingPerson===d.label&&c.querySelector(':scope > div > small')?.textContent.includes(d.code)))throw Error(d.code+' · 無法驗證整合結果，尚未保存。');
+    }
+    if(rows.some(row=>row.names.some(n=>!linked.some(l=>l.names.includes(n)))))throw Error('缺少原稱呼，尚未保存。');
+  }
+  const lines=text.trim().split(/\r?\n/);
+  const report=decisions.map((d,i)=>d.code+' · '+lines[i].split('|')[1]+' · '+lines[i].split('|').slice(3).join('／')+' → '+d.label+' · '+d.refs.length+' 筆來源').join('\n');
+  const summary=stores.size+' 店 · '+decisions.length+' 項人工裁定';
+  const fingerprint=JSON.stringify([before.bundle.vaultId,version,text,decisions]);
+  if(!commit){
+    identityPreview=fingerprint;
+    $('identity-result').textContent=summary+'（預覽）\n'+report+'\n僅新增速覽連結，保留原文與歷史。';
+    $('identity-save').hidden=false;
+    return;
+  }
+  if(fingerprint!==identityPreview)throw Error('內容已變動，請重新預覽。');
+  identityPreview=null;
+  $('identity-save').hidden=true;
+  guard();
+  await persist({...before,bundle,dirty:true},{guard});
+  if(key!==session||pendingLock)return;
+  $('identity-input').value='';
+  render();
+  $('identity-result').textContent=summary+' · 已在本機保存，請同步後核對。';
+}
+
 function distinctReadingRows(rows){
   // Exact item comparison includes visit, revision, quote, original kind and aliases.
   // Never transfer decisions to a new reading or discard a review control.
@@ -2319,7 +2459,12 @@ function peopleCardSections(rows){
   }).join('')||'<p class="muted">未能安全辨識本店人物，請查看完整原文。</p>';
 }
 function peopleReadingBodyHTML(storeId,view) {
-  if(!view?.protection?.preserveHuman)return peopleReadingCardsHTML(storeId,view);
+  if(!view?.protection?.preserveHuman){
+    if(!payload?.bundle||!readingIdentities(payload.bundle,storeId).length)return peopleReadingCardsHTML(storeId,view);
+    const current=[];
+    const extra=peopleReadingCardsHTML(storeId,view,null,current);
+    return extra+peopleCardSections(linkedReadingRows(storeId,current))+identityHistory(storeId);
+  }
   const rows=[],sources=[];
   let extra='';
   for(const panel of view.protection.panels){
@@ -2335,9 +2480,9 @@ function peopleReadingBodyHTML(storeId,view) {
     sources.push(`<small>${esc(source.id)} · ${esc(dateText(doc.approvedAt||doc.generatedAt))}</small>`);
   }
   for(const candidate of view.candidateViews||[])extra+=peopleReadingCardsHTML(storeId,candidate,null,rows);
-  const visible=distinctReadingRows(rows);
+  const visible=distinctReadingRows(linkedReadingRows(storeId,rows));
   const intro='<p class="muted">保留原判斷與當時原句。新版內容獨立核對，未自動沿用舊裁定。</p>';
-  return intro+extra+peopleCardSections(visible)+(sources.length?'<details><summary>保留的來源版本</summary>'+sources.join('<br>')+'</details>':'');
+  return intro+extra+peopleCardSections(visible)+identityHistory(storeId)+(sources.length?'<details><summary>保留的來源版本</summary>'+sources.join('<br>')+'</details>':'');
 }
 function peopleReadingHTML(storeId) {
   const highlights = confirmedVisitHighlightsHTML(storeId)+readingProgressHTML(storeId,peopleReadingViews.get(storeId));
@@ -2413,13 +2558,13 @@ function inspectPeopleCards(storeId,plan,view) {
       if(!generic.test(n))hints.add(n);
     }
   }
-  return {cards:cards.length,hidden,missing,repeated,hints:[...hints],groups:fragment.content.querySelectorAll('.people-alias-candidate').length};
+  return {linked:cards.filter(c=>c.dataset.identityCount).length,decisions:cards.reduce((n,c)=>n+Number(c.dataset.identityCount||0),0),cards:cards.length,hidden,missing,repeated,hints:[...hints],groups:fragment.content.querySelectorAll('.people-alias-candidate').length};
 }
 async function auditPeopleCards() {
   const output=$('people-card-report'),session=key,bundle=payload?.bundle,epoch=peopleReadingEpoch;
   if(!session||!bundle||!output||pendingLock)return;
   const stores=all('store'),rows=[],version=payload.serverVersion;
-  const totals={stores:stores.length,empty:0,checked:0,protected:0,refresh:0,exceptions:0,cards:0,hidden:0,missing:0,repeated:0,groups:0,hints:0};
+  const totals={linked:0,decisions:0,stores:stores.length,empty:0,checked:0,protected:0,refresh:0,exceptions:0,cards:0,hidden:0,missing:0,repeated:0,groups:0,hints:0};
   const valid=()=>key===session&&payload?.bundle===bundle&&epoch===peopleReadingEpoch&&!pendingLock&&!document.hidden;
   for(const store of stores){
     if(!valid()){if(key===session)output.textContent='資料或畫面已變更，請重新檢查。';return;}
@@ -2435,7 +2580,7 @@ async function auditPeopleCards() {
       totals.checked++;
       if(saved.preserveHuman)totals.protected++;
       if(decision.needed)totals.refresh++;
-      for(const field of ['cards','hidden','groups'])totals[field]+=result[field];
+      for(const field of ['cards','hidden','groups','linked','decisions'])totals[field]+=result[field];
       for(const field of ['missing','repeated','hints'])totals[field]+=result[field].length;
       message=[decision.needed?decision.reason:'',saved.preserveHuman?'保留人工判斷':'',
         result.hidden?'收合內有 '+result.hidden+' 張':'',result.missing.length?'未顯示 '+result.missing.join('、'):'',
@@ -2453,7 +2598,7 @@ async function auditPeopleCards() {
   if(!valid()){if(key===session)output.textContent='資料已變更，請重新檢查。';return;}
   output.innerHTML=`<p>本機核對 · 同步版本 ${esc(version)} · 門市 ${totals.stores} 間，已查 ${totals.checked}，無正式筆記 ${totals.empty}，例外 ${totals.exceptions}。</p>
     <p>卡片 ${totals.cards} 張 · 被收合 ${totals.hidden} · 缺少稱呼 ${totals.missing} · 保留人工判斷 ${totals.protected} 店 · 需整理 ${totals.refresh} 店</p>
-    <p>跨版本同名 ${totals.repeated} · 同人候選 ${totals.groups} 組 · 原文稱呼線索 ${totals.hints}。僅比對部分職稱前的文字，可能誤判或漏列，仍需對照原文。</p><ul>${rows.join('')}</ul>`;
+    <p>已套用人工裁定 ${totals.decisions} 項 · 整合 ${totals.linked} 張卡</p><p>跨版本同名 ${totals.repeated} · 同人候選 ${totals.groups} 組 · 原文稱呼線索 ${totals.hints}。僅比對部分職稱前的文字，可能誤判或漏列，仍需對照原文。</p><ul>${rows.join('')}</ul>`;
 }
 
 function peopleReadingTick() {
@@ -4786,6 +4931,8 @@ document.addEventListener('click', event => {
     });
   }
   if (b.id === 'check-connection') return run(checkConnection);
+  if (b.id === 'identity-preview') return run(()=>saveIdentityPlan(false),'identity-result');
+  if (b.id === 'identity-save') return run(()=>saveIdentityPlan(true),'identity-result');
   if (b.id === 'audit-people-cards') return run(auditPeopleCards);
   if (b.id === 'run-health-audit') return run(async () => { await runPeriodicHealthAudit(true); toast('唯讀健檢已重新完成；沒有修改任何客戶紀錄。'); });
   if (b.id === 'export-recovery-backup') return run(openRecoveryExport);
