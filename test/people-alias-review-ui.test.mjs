@@ -23,7 +23,7 @@ async function harness(){
 test('purple cards are adjacent across tiers; review collapsed, original memories visible, no identity merge until confirmation',async()=>{
  const h=await harness(),html=h.html();
  assert.match(html,/people-alias-candidate/);assert.equal((html.match(/people-reading-same/g)||[]).length,2);
- assert.ok(html.indexOf('data-reading-person="雨晴"')<html.indexOf('data-reading-person="雨清"'));assert.ok(html.indexOf('data-reading-person="雨清"')<html.indexOf('data-reading-person="子安"'));
+ assert.ok(html.indexOf('data-reading-person="雨晴"')<html.indexOf('data-reading-person="雨清"'));assert.ok(html.indexOf('data-reading-person="子安"')<html.indexOf('data-reading-person="雨晴"'));
  assert.match(html,/核對是否同一人/);assert.match(html,/接續同一展示架/);assert.doesNotMatch(html,/<details[^>]*\sopen/);assert.doesNotMatch(html,/雨晴（雨清）/);
  for(const s of ['confirmed','rejected','pending'])assert.match(html,new RegExp(`data-reading-alias-status="${s}"`));
 });

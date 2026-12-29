@@ -47,13 +47,22 @@ function render(bundle){
  const start=application.indexOf('const peopleReadingViews'),end=application.indexOf('function peopleReadingTick()',start);
  vm.runInContext(application.slice(start,end),ctx);ctx.loadPeopleReadingView('s');return ctx.peopleReadingHTML('s');
 }
-test('actual App renders preserved merged names and denied statement above collapsed new AI interpretation',async()=>{
- const f=await reviewed(),n=await rewrite(f,v=>{v.people[0].items[0].text='新 AI 措辭：'+v.people[0].items[0].text;v.people[0].items[2].text='新 AI 措辭：'+v.people[0].items[2].text;});const before=JSON.stringify(n.bundle),html=render(n.bundle),cut=html.indexOf('<details class="people-reading-ai-candidates">');assert.ok(cut>0);const stable=html.slice(0,cut),candidate=html.slice(cut);
+test('actual App renders preserved merged names and denied statement above visible new AI interpretation',async()=>{
+ const f=await reviewed(),n=await rewrite(f,v=>{v.people[0].items[0].text='新 AI 措辭：'+v.people[0].items[0].text;v.people[0].items[2].text='新 AI 措辭：'+v.people[0].items[2].text;});const before=JSON.stringify(n.bundle),html=render(n.bundle),cut=html.indexOf('<section class="people-tier people-tier-local">');assert.ok(cut>0);assert.doesNotMatch(html,/people-reading-ai-candidates/);assert.match(html,/跨版本同名待核對/);assert.match(html,/data-reading-person="子安"/);const stable=html.slice(0,cut),candidate=html.slice(cut);
  assert.match(stable,/雨晴（雨清）/);assert.match(stable,/你的判斷：否定/);assert.ok(stable.includes('data-reading-alias-reading="'+f.readingId+'"'));assert.ok(stable.includes('data-reading-relation-reading="'+f.readingId+'"'));assert.doesNotMatch(stable,/新 AI 措辭/);assert.match(candidate,/新 AI 措辭/);assert.doesNotMatch(html,/<details[^>]*\sopen/);assert.equal(JSON.stringify(n.bundle),before);
 });
 test('rejected identity is preserved as separate cards with its original decision control',async()=>{
- const f=await makeAliasFixture(c,r);f.bundle=await r.applyPeopleAliasReview(f.bundle,r.planPeopleAliasReview(f.bundle,f.readingId,[0,2],'rejected',''),'fictional');const n=await rewrite(f,v=>v.people[0].items[0].text+=' 原文記載。');const html=render(n.bundle).split('<details class="people-reading-ai-candidates">')[0];assert.doesNotMatch(html,/雨晴（雨清）/);assert.match(html,/不同人/);assert.ok(html.includes('data-reading-alias-reading="'+f.readingId+'"'));
+ const f=await makeAliasFixture(c,r);f.bundle=await r.applyPeopleAliasReview(f.bundle,r.planPeopleAliasReview(f.bundle,f.readingId,[0,2],'rejected',''),'fictional');const n=await rewrite(f,v=>v.people[0].items[0].text+=' 原文記載。');const html=render(n.bundle).split('<section class="people-tier people-tier-local">')[0];assert.doesNotMatch(html,/雨晴（雨清）/);assert.match(html,/不同人/);assert.ok(html.includes('data-reading-alias-reading="'+f.readingId+'"'));
 });
 test('independent AI candidate is escaped and rendering never writes a review or original note',async()=>{
  const f=await reviewed(),n=await rewrite(f,v=>v.people[0].items[0].text+=' <script>fictional()</script>');const before=JSON.stringify(n.bundle),html=render(n.bundle);assert.doesNotMatch(html,/<script>/);assert.match(html,/&lt;script&gt;/);assert.equal(JSON.stringify(n.bundle),before);
+});
+
+test('only exact duplicate display cards are suppressed, different revisions stay visible',()=>{
+ const ctx=vm.createContext({});vm.runInContext(application.slice(application.indexOf('function distinctReadingRows('),application.indexOf('function peopleCardSections(')),ctx);
+ const row={names:['A'],people:[{name:'A',items:[{text:'a',evidence:[{visitId:'v',revisionId:'r',quote:'A'}]}]}],html:'card'};
+ const other=structuredClone(row);other.people[0].items[0].evidence[0].revisionId='r2';
+ const shown=ctx.distinctReadingRows([{...row,selection:{}},row,other]);
+ assert.equal(shown.length,2);assert.ok(shown.every(r=>r.html.includes('待核對')));
+ const exact=ctx.distinctReadingRows([row,{...row,html:'data-reading-relation-reading'}]);assert.equal(exact.length,1);assert.match(exact[0].html,/data-reading-relation-reading/);
 });
