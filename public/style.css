@@ -578,3 +578,11 @@ img { max-inline-size:100%; height:auto; }
 .health-audit .audit-critical{color:#a41b19;background:#fff0ef;padding:10px;font-weight:700}
 .health-audit .audit-critical span{color:inherit}
 .health-audit:has(.audit-critical){border-left-color:#b42318}
+.people-tier{margin-block:18px;overflow-wrap:anywhere}
+.people-tier>h3{font-size:1rem;margin:0 0 8px;color:#485866}
+.people-tier .people-reading-person>summary{background:#f4f6f8;border-left:4px solid #82909d}
+.people-tier-confirmed .people-reading-person>summary{background:#edf8f1;border-color:#29805a}
+.people-tier-local .people-reading-person>summary{background:#edf6ff;border-color:#3978b6}
+.people-tier .people-reading-same>summary{background:#f5efff;border-color:#8560ae}
+#people-card-report{overflow-wrap:anywhere}
+.reading-overlap{font-size:.87rem;font-weight:600;color:#714595;margin:12px 0 0}

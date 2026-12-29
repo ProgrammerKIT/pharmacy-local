@@ -1306,6 +1306,7 @@ function lockNow(reopen = !document.hidden) {
   resetInsightScan();
   clearWeeklySetup(); $('weekly-dialog')?.close(); weeklyState = null; if ($('weekly-status')) $('weekly-status').textContent = '解鎖後檢查自動備份狀態。';
   protectionCheck = null; protectionReport = null;
+  if($('people-card-report'))$('people-card-report').textContent='';
   clearRecoveryExport();
   $('recovery-export-dialog').close();
   syncScheduler.pause();
@@ -2245,7 +2246,7 @@ function peopleConfirmedMemoryHTML(view,members) {
       return [`<span class="people-confirmed-memory"><strong>✓ Kit已確認</strong>：${esc(item.text)}${!scope.canReview ? '<small>（保留原確認）</small>' : ''}</span>`];
     })).join('') : '';
 }
-function peopleReadingCardsHTML(storeId,view,selection=null) {
+function peopleReadingCardsHTML(storeId,view,selection=null,collect=null) {
   const data=view?.result;if(!data)return '';
   const aliasState=indices=>view.readingId&&payload?.bundle?peopleAliasReviewState(payload.bundle,view.readingId,indices):null;
   let units=peopleAliasLayout(data,aliasState);
@@ -2261,7 +2262,7 @@ function peopleReadingCardsHTML(storeId,view,selection=null) {
       const items=members.flatMap(m=>m.person.items.map((item,itemIndex)=>({...m,item,itemIndex}))).filter(m=>m.item.category===category);if(!items.length)return '';
       return `<h4>${title}</h4>${items.map(m=>`${merged?'<small class="people-alias-origin">原稱呼：'+esc(m.person.name)+'</small>':''}${category==='relationship'&&view.readingId?peopleRelationshipHTML(storeId,view,m.person,m.index,m.item,m.itemIndex):'<p>'+esc(m.item.text)+'</p>'+peopleEvidenceHTML(m.item.evidence)}`).join('')}`;
     }).join('');
-    return `<details class="people-reading-person${same?' people-reading-same':''}" data-reading-person="${esc(person.name)}" data-reading-aliases="${esc(JSON.stringify(members.map(m=>m.person.name)))}" data-reading-key="${index}"><summary><strong>${esc(label)}</strong>${confirmed || `<span>${esc(memory)}</span>`}</summary><div>${groups}${merged?peopleAliasReviewHTML(storeId,view,indices,aliasState(indices)):''}<div class="people-formal-relations"></div></div></details>`;
+    return `<details class="people-reading-person${same?' people-reading-same':''}" data-reading-person="${esc(person.name)}" data-reading-aliases="${esc(JSON.stringify(members.map(m=>m.person.name)))}" data-reading-key="${esc(view.readingId||'')}:${index}"><summary><strong>${esc(label)}</strong>${confirmed || `<span>${esc(memory)}</span>`}</summary><div>${groups}${merged?peopleAliasReviewHTML(storeId,view,indices,aliasState(indices)):''}<div class="people-formal-relations"></div></div></details>`;
   };
   const unitHTML=unit=>{
     if(!unit.group)return card(data.people[unit.indices[0]],unit.indices[0]);
@@ -2273,19 +2274,70 @@ function peopleReadingCardsHTML(storeId,view,selection=null) {
     const tier={historical:'歷史人物',mentioned:'其他門市提及',uncertain:'稱呼待釐清'}[u.kind];
     return memory?`<div class="people-other-confirmed"><strong>${esc(tier)} · ${esc(members.map(m=>m.person.name).join('／'))}</strong>${memory}</div>`:'';
   }).join('');
-  const group=(kind,title)=>{const selected=units.filter(u=>u.kind===kind);return selected.length?`<details class="people-reading-tier"><summary>${title} · ${selected.reduce((n,u)=>n+u.indices.length,0)}</summary>${selected.map(unitHTML).join('')}</details>`:'';};
-  return `${units.some(u=>u.kind==='local')?units.filter(u=>u.kind==='local').map(unitHTML).join(''):'<p class="muted">未能安全辨識本店人物；完整原文保留在下方。</p>'}${otherConfirmed}${group('historical','歷史人物')}${group('mentioned','其他門市提及')}${group('uncertain','稱呼待釐清')}`;
+  const rows=units.map(unit=>{
+    const people=unit.indices.map(i=>data.people[i]);
+    const approved=unit.group&&unit.state?.status==='confirmed'&&!unit.state.conflict;
+    const pending=unit.group&&!approved;
+    const reviewed=approved||peopleConfirmedMemoryHTML(view,unit.indices.map((index,i)=>({person:people[i],index})));
+    const section=unit.kind!=='local'?unit.kind:pending?'candidate':reviewed?'confirmed':selection||view.mode==='manual'?'review':'local';
+    return {section,names:people.map(p=>p.name),people,html:unitHTML(unit),readingId:view.readingId,selection};
+  });
+  if(collect){collect.push(...rows);return otherConfirmed;}
+  return otherConfirmed+peopleCardSections(rows);
+}
+function distinctReadingRows(rows){
+  // Exact item comparison includes visit, revision, quote, original kind and aliases.
+  // Never transfer decisions to a new reading or discard a review control.
+  const seen=new Map(),counts=new Map(),visible=[];
+  for(const row of rows){
+    const signature=JSON.stringify([row.people,row.section==='candidate',row.section==='confirmed']);
+    const existing=seen.get(signature);
+    if(existing){
+      // Keep version-specific controls reachable without a second summary card.
+      if(row.html.includes('data-reading-alias-')||row.html.includes('data-reading-relation-')){
+        existing.html+='<details class="reading-version-controls"><summary>相同內容的其他版本核對</summary>'+row.html+'</details>';
+      }
+      continue;
+    }
+    const copy={...row};
+    seen.set(signature,copy);
+    visible.push(copy);
+    for(const name of row.names)counts.set(name,(counts.get(name)||0)+1);
+  }
+  return visible.map(row=>{
+    if(!row.names.some(name=>counts.get(name)>1))return row;
+    const label=row.selection?'原裁定來源':'新版解讀';
+    return {...row,html:'<p class="reading-overlap">'+label+' · 跨版本同名待核對，未自動合併</p>'+row.html};
+  });
+}
+function peopleCardSections(rows){
+  const sections=[['confirmed','人工已確認的連結或關係'],['review','保留的人工核對'],['local','本店人物 · AI 整理'],['candidate','疑似同一人 · 待核對'],['historical','歷史人物'],['mentioned','其他門市提及'],['uncertain','稱呼待釐清']];
+  return sections.map(([kind,title])=>{
+    const selected=rows.filter(row=>row.section===kind);
+    if(!selected.length)return '';
+    return `<section class="people-tier people-tier-${kind}"><h3>${title}</h3>${selected.map(row=>row.html).join('')}</section>`;
+  }).join('')||'<p class="muted">未能安全辨識本店人物，請查看完整原文。</p>';
 }
 function peopleReadingBodyHTML(storeId,view) {
   if(!view?.protection?.preserveHuman)return peopleReadingCardsHTML(storeId,view);
-  const old=view.protection.panels.map(panel=>{
+  const rows=[],sources=[];
+  let extra='';
+  for(const panel of view.protection.panels){
     const source=panel.source,doc=source.peopleReading;
+    // If this exact reading is still current, its own rendering includes the review controls.
+    if(view.candidateViews?.some(v=>v.readingId===source.id))continue;
     const preserved={readingId:source.id,result:doc.result,basis:view.basis,mode:doc.mode||'manual'};
-    const rejected=panel.aliasGroups.filter(indices=>peopleAliasReviewState(payload.bundle,source.id,indices).status==='rejected');
-    return `<section class="people-reading-preserved-source">${peopleReadingCardsHTML(storeId,preserved,panel)}${rejected.map(indices=>peopleAliasReviewHTML(storeId,preserved,indices,peopleAliasReviewState(payload.bundle,source.id,indices))).join('')}<details><summary>保留的來源版本</summary><small>${esc(source.id)} · ${esc(dateText(doc.approvedAt||doc.generatedAt))}</small></details></section>`;
-  }).join('');
-  const candidates=(view.candidateViews||[]).map(candidate=>`<section><p class="muted">${esc(dateText(candidate.generatedAt))}</p>${peopleReadingCardsHTML(storeId,candidate)}</section>`).join('');
-  return `<section class="people-reading-preserved"><h3>已有人工作業 · 保持有效</h3><p class="muted">保留原判斷與當時原句；引用原文有新版本時，不將舊判斷套到新內容。</p>${old}</section><details class="people-reading-ai-candidates"><summary>新 AI 解讀與逐項核對</summary><p class="muted">新說法獨立核對，不覆蓋上方原裁定。沒有新證據時，不因摘要改寫要求重新確認。</p>${candidates}</details>`;
+    extra+=peopleReadingCardsHTML(storeId,preserved,panel,rows);
+    for(const indices of panel.aliasGroups){
+      const state=peopleAliasReviewState(payload.bundle,source.id,indices);
+      if(state.status==='rejected')extra+=peopleAliasReviewHTML(storeId,preserved,indices,state);
+    }
+    sources.push(`<small>${esc(source.id)} · ${esc(dateText(doc.approvedAt||doc.generatedAt))}</small>`);
+  }
+  for(const candidate of view.candidateViews||[])extra+=peopleReadingCardsHTML(storeId,candidate,null,rows);
+  const visible=distinctReadingRows(rows);
+  const intro='<p class="muted">保留原判斷與當時原句。新版內容獨立核對，未自動沿用舊裁定。</p>';
+  return intro+extra+peopleCardSections(visible)+(sources.length?'<details><summary>保留的來源版本</summary>'+sources.join('<br>')+'</details>':'');
 }
 function peopleReadingHTML(storeId) {
   const highlights = confirmedVisitHighlightsHTML(storeId)+readingProgressHTML(storeId,peopleReadingViews.get(storeId));
@@ -2304,22 +2356,21 @@ function refreshPeopleReadingPanel(storeId) {
   const slot=$('people-reading-panel');if(!slot)return;
   const snapshot=peopleReadingViews.get(storeId);const signature=JSON.stringify([readingProgress(storeId,snapshot).text,snapshot?.state,snapshot?.readingId,snapshot?.basis,snapshot?.generatedAt,snapshot?.result,snapshot?.progress,typeof peopleBatchStatus==='undefined'?null:peopleBatchStatus?.entries?.find(j=>j.storeId===storeId),payload?.bundle.ops.filter(o=>o.type==='store'||o.data.peopleRelationshipReview||o.data.peopleAliasReview||o.data.insightRelation).map(o=>o.id)]);if(slot.dataset.readingSignature===signature)return;
   // Preserve open people/evidence and source focus; never rerender the editor.
-  const open=[...slot.querySelectorAll('[data-reading-key][open]')].map(n=>n.dataset.readingPerson);
-  const tiers=[...slot.querySelectorAll('.people-reading-tier[open]')].map(n=>n.querySelector('summary')?.textContent);
+  const open=[...slot.querySelectorAll('[data-reading-key][open]')].map(n=>n.dataset.readingKey);
   // Move old formal cards back before replacing their reading containers.
   for(const card of slot.querySelectorAll('[data-reading-formal-card]')) {
     const home=document.getElementById(card.dataset.readingFormalCard);if(home)home.append(card);
   }
   slot.innerHTML=peopleReadingHTML(storeId);slot.dataset.readingSignature=signature;
-  for(const node of slot.querySelectorAll('[data-reading-key]'))node.open=open.includes(node.dataset.readingPerson);
-  for(const node of slot.querySelectorAll('.people-reading-tier'))node.open=tiers.includes(node.querySelector('summary')?.textContent);
+  for(const node of slot.querySelectorAll('[data-reading-key]'))node.open=open.includes(node.dataset.readingKey);
   const formal=$('people-reading-formal-home');
   if(formal){
     const error=formal.querySelector('#insight-review-error');if(error)slot.after(error);
     for(const card of formal.querySelectorAll('article.store-insight-card')) {
       if(card.closest('.insight-review-archive') || card.classList.contains('store-insight-confirmed'))continue;
       const text=card.querySelector('summary,h3')?.textContent||'';
-      const target=[...slot.querySelectorAll('[data-reading-person]')].find(n=>(JSON.parse(n.dataset.readingAliases||'[]')).some(name=>text.includes(name)));
+      const matches=[...slot.querySelectorAll('[data-reading-person]')].filter(n=>!n.closest('.reading-version-controls')&&(JSON.parse(n.dataset.readingAliases||'[]')).some(name=>text.includes(name)));
+      const target=matches.length===1?matches[0]:null;
       if(target){card.dataset.readingFormalCard='people-reading-formal-home';target.querySelector('.people-formal-relations').append(card);}
     }
   }
@@ -2334,6 +2385,77 @@ function loadPeopleReadingView(storeId) {
   }
   peopleReadingViews.set(storeId,{unchangedNotes,noSources,protection:saved,candidateViews:saved.heads.map(s=>({readingId:s.id,result:s.peopleReading.result,basis,generatedAt:s.peopleReading.approvedAt||s.peopleReading.generatedAt,mode:s.peopleReading.mode||'manual'})),basis,readingId:saved.current?.id,result:doc?.result||null,generatedAt:doc?.approvedAt||doc?.generatedAt||null,history:saved.history,mode:doc?.mode||'manual',state:saved.conflict?'conflict':doc?(doc.basis===basis?(doc.mode==='automatic'?'automatic':'success'):'stale'):'missing'});
 }
+// Read-only audit. Render the same cards into a detached fragment and compare
+// member names (including approved aliases) with the source of each panel.
+function inspectPeopleCards(storeId,plan,view) {
+  const html=peopleReadingBodyHTML(storeId,view);
+  const fragment=document.createElement('template');
+  fragment.innerHTML=html;
+  const cards=[...fragment.content.querySelectorAll('[data-reading-aliases]')].filter(c=>!c.closest('.reading-version-controls'));
+  const labels=cards.flatMap(c=>JSON.parse(c.dataset.readingAliases));
+  const current=view.result?.people||[];
+  const expected=new Set(current.map(p=>p.name));
+  for(const panel of view.protection?.panels||[]){
+    const people=panel.source.peopleReading.result.people;
+    for(const i of panel.personIndices)expected.add(people[i].name);
+  }
+  const missing=[...expected].filter(name=>!labels.includes(name));
+  const repeated=[...new Set(labels.filter((name,i)=>labels.indexOf(name)!==i))];
+  const hidden=cards.filter(c=>c.parentElement.closest('details:not([open])')).length;
+  const hints=new Set();
+  const names=current.map(p=>p.name.replace(/\s/g,''));
+  for(const {text} of plan.sources){
+    // Conservative title cues only. Never treat a match as an identity.
+    for(const m of text.matchAll(/(?:^|[\s，。、：:（(-])([\p{Script=Han}]{2,4})[ \t]*(?:藥師|店長|學姐|學長|主任|副理)/gu)){
+      const n=m[1].replace(/[男女]$/u,'');
+      if(n.length<2||names.some(name=>name.includes(n)||n.includes(name)))continue;
+      const generic=/這|那|位|個|是|有|他|她|跟|請|問|新來|資深|門市|藥局|之前|目前|負責|的|因為|所以|而且|甚至|加盟|上任|以前|當|除了|年輕|了解|不能|還到|給|老闆|怎麼|一年|第二|要找|沒|一人|矮胖|白髮|捲髮|高瘦|放在|以上|升|隔壁|相比|藥$|副$|區$|副店/u;
+      if(!generic.test(n))hints.add(n);
+    }
+  }
+  return {cards:cards.length,hidden,missing,repeated,hints:[...hints],groups:fragment.content.querySelectorAll('.people-alias-candidate').length};
+}
+async function auditPeopleCards() {
+  const output=$('people-card-report'),session=key,bundle=payload?.bundle,epoch=peopleReadingEpoch;
+  if(!session||!bundle||!output||pendingLock)return;
+  const stores=all('store'),rows=[],version=payload.serverVersion;
+  const totals={stores:stores.length,empty:0,checked:0,protected:0,refresh:0,exceptions:0,cards:0,hidden:0,missing:0,repeated:0,groups:0,hints:0};
+  const valid=()=>key===session&&payload?.bundle===bundle&&epoch===peopleReadingEpoch&&!pendingLock&&!document.hidden;
+  for(const store of stores){
+    if(!valid()){if(key===session)output.textContent='資料或畫面已變更，請重新檢查。';return;}
+    let message='';
+    try{
+      const plan=peopleReadingPlan(store.id);
+      if(!plan.sources.length){totals.empty++;continue;}
+      const decision=peopleReadingRefreshDecision(bundle,store.id,{plan});
+      const saved=peopleReadingPresentation(bundle,store.id),doc=saved.current?.peopleReading;
+      const candidateViews=saved.heads.map(s=>({readingId:s.id,result:s.peopleReading.result,mode:s.peopleReading.mode,generatedAt:s.peopleReading.approvedAt||s.peopleReading.generatedAt}));
+      const view={...candidateViews[0],basis:plan.basis,protection:saved,candidateViews};
+      const result=inspectPeopleCards(store.id,plan,view);
+      totals.checked++;
+      if(saved.preserveHuman)totals.protected++;
+      if(decision.needed)totals.refresh++;
+      for(const field of ['cards','hidden','groups'])totals[field]+=result[field];
+      for(const field of ['missing','repeated','hints'])totals[field]+=result[field].length;
+      message=[decision.needed?decision.reason:'',saved.preserveHuman?'保留人工判斷':'',
+        result.hidden?'收合內有 '+result.hidden+' 張':'',result.missing.length?'未顯示 '+result.missing.join('、'):'',
+        result.repeated.length?'跨版本同名 '+result.repeated.join('、'):'',
+        result.hints.length?'原文稱呼待查 '+result.hints.join('、'):'',
+        result.groups?'同人候選 '+result.groups+' 組':'',doc&&!doc.result.people.length?'無人物摘要':''].filter(Boolean).join(' · ');
+      if(message)message=result.cards+' 張 · '+message;
+    }catch{totals.exceptions++;message='來源或版本無法核對，請查看本店原文。';}
+    if(message)rows.push('<li>'+esc(store.name)+' · '+esc(message)+'</li>');
+    if((totals.checked+totals.exceptions)%4===0){
+      output.textContent='正在核對 '+(totals.checked+totals.exceptions+totals.empty)+' / '+stores.length;
+      await new Promise(resolve=>setTimeout(resolve,0));
+    }
+  }
+  if(!valid()){if(key===session)output.textContent='資料已變更，請重新檢查。';return;}
+  output.innerHTML=`<p>本機核對 · 同步版本 ${esc(version)} · 門市 ${totals.stores} 間，已查 ${totals.checked}，無正式筆記 ${totals.empty}，例外 ${totals.exceptions}。</p>
+    <p>卡片 ${totals.cards} 張 · 被收合 ${totals.hidden} · 缺少稱呼 ${totals.missing} · 保留人工判斷 ${totals.protected} 店 · 需整理 ${totals.refresh} 店</p>
+    <p>跨版本同名 ${totals.repeated} · 同人候選 ${totals.groups} 組 · 原文稱呼線索 ${totals.hints}。僅比對部分職稱前的文字，可能誤判或漏列，仍需對照原文。</p><ul>${rows.join('')}</ul>`;
+}
+
 function peopleReadingTick() {
   if(!payload||pendingLock||document.hidden||!$('review')?.open||!$('review').dataset.singleStoreId)return;
   const storeId=$('review').dataset.singleStoreId;loadPeopleReadingView(storeId);refreshPeopleReadingPanel(storeId);
@@ -2386,8 +2508,7 @@ function openVisitBrief(storeId, { capture = false, restoreDraft = null, preserv
     historyOpen: !!reviewBody.querySelector('.brief-history')?.open,
     tasksOpen: !!reviewBody.querySelector('.reminder-task-history')?.open,
     analysisDetails: [...reviewBody.querySelectorAll('[data-analysis-detail][open]')].map(el => el.dataset.analysisDetail),
-    readingPeople: [...reviewBody.querySelectorAll('[data-reading-person][open]')].map(el=>el.dataset.readingPerson),
-    readingTiers: [...reviewBody.querySelectorAll('.people-reading-tier[open]')].map(el=>el.querySelector('summary')?.textContent),
+    readingPeople: [...reviewBody.querySelectorAll('[data-reading-person][open]')].map(el=>el.dataset.readingKey),
     insightDetails: [...reviewBody.querySelectorAll('[data-insight-detail][open]')].map(el => el.dataset.insightDetail),
     confirmedInsights: [...reviewBody.querySelectorAll('[data-insight-confirmed][open]')].map(el => el.dataset.insightConfirmed)
   } : null;
@@ -2415,8 +2536,7 @@ function openVisitBrief(storeId, { capture = false, restoreDraft = null, preserv
   $('review-persistent-actions').hidden = false;
   if (preserving) {
     setReviewMode('visit-brief');
-    for(const detail of reviewBody.querySelectorAll('[data-reading-person]'))detail.open=preserved.readingPeople.includes(detail.dataset.readingPerson);
-    for(const detail of reviewBody.querySelectorAll('.people-reading-tier'))detail.open=preserved.readingTiers.includes(detail.querySelector('summary')?.textContent);
+    for(const detail of reviewBody.querySelectorAll('[data-reading-person]'))detail.open=preserved.readingPeople.includes(detail.dataset.readingKey);
     const taskHistory = reviewBody.querySelector('.reminder-task-history'); if (taskHistory) taskHistory.open = preserved.tasksOpen;
     for (const detail of reviewBody.querySelectorAll('[data-analysis-detail]')) detail.open = preserved.analysisDetails.includes(detail.dataset.analysisDetail);
     for (const detail of reviewBody.querySelectorAll('[data-insight-detail]')) detail.open = preserved.insightDetails.includes(detail.dataset.insightDetail);
@@ -4666,6 +4786,7 @@ document.addEventListener('click', event => {
     });
   }
   if (b.id === 'check-connection') return run(checkConnection);
+  if (b.id === 'audit-people-cards') return run(auditPeopleCards);
   if (b.id === 'run-health-audit') return run(async () => { await runPeriodicHealthAudit(true); toast('唯讀健檢已重新完成；沒有修改任何客戶紀錄。'); });
   if (b.id === 'export-recovery-backup') return run(openRecoveryExport);
   if (b.id === 'export-backup') return run(exportBackup);

@@ -24,7 +24,7 @@ const f=await peopleFixture(c,r),x=harness(f.bundle),view={readingId:f.readingId
 let html=x.peopleReadingCardsHTML('s',view);assert.doesNotMatch(html.split('</summary>')[0],/Kit已確認|博文是/);
 const p=r.planPeopleRelationshipReview(x.payload.bundle,f.readingId,0,0,'confirmed');x.payload.bundle=await r.applyPeopleRelationshipReview(x.payload.bundle,p,'qa');
 html=x.peopleReadingCardsHTML('s',view);assert.match(html.split('</summary>')[0],/Kit已確認.*博文是她以前的同事/);assert.doesNotMatch(html,/<details[^>]* open/);
-const historical={...view,result:structuredClone(view.result)};historical.result.people[0].kind='historical';const historicalHTML=x.peopleReadingCardsHTML('s',historical);assert.match(historicalHTML,/people-other-confirmed/);assert.ok(historicalHTML.indexOf('people-other-confirmed')<historicalHTML.indexOf('<summary>歷史人物'));
+const historical={...view,result:structuredClone(view.result)};historical.result.people[0].kind='historical';const historicalHTML=x.peopleReadingCardsHTML('s',historical);assert.match(historicalHTML,/people-other-confirmed/);assert.ok(historicalHTML.indexOf('people-other-confirmed')<historicalHTML.indexOf('<h3>歷史人物'));
 const before=JSON.stringify(x.payload.bundle);x.peopleReadingCardsHTML('s',view);assert.equal(JSON.stringify(x.payload.bundle),before);
 x.payload.bundle=await r.applyPeopleRelationshipReview(x.payload.bundle,r.planPeopleRelationshipReview(x.payload.bundle,f.readingId,0,0,'rejected'),'qa');
 assert.doesNotMatch(x.peopleReadingCardsHTML('s',view).split('</summary>')[0],/Kit已確認|博文是/);
