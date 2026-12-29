@@ -1,0 +1,36 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as c from '../public/core.js';
+import * as r from '../public/relations.js';
+import {makeAliasFixture} from './qa/people-alias-fixture.mjs';
+
+test('manual display is append-only, scoped to evidence, and survives incremental readings',async()=>{
+  const {bundle,input,readingId}=await makeAliasFixture(c,r);
+  const before=structuredClone(bundle);
+  const d={code:'X1',storeId:'s',label:'測試合稱',refs:[[readingId,0],[readingId,2]]};
+  const next=await c.appendReadingIdentities(bundle,[d],'device');
+  assert.deepEqual(bundle,before);
+  assert.deepEqual(next.ops.slice(0,-1),before.ops);
+  assert.equal(r.peopleReadingRefreshDecision(next,'s').needed,false);
+  assert.deepEqual(c.readingIdentities(next,'t'),[]);
+  assert.equal(c.readingIdentities(c.merge(before,next),'s')[0].label,d.label);
+  const bad=structuredClone(next);
+  bad.ops.at(-1).data.readingIdentities.decisions[0].label='changed';
+  assert.throws(()=>c.validateBundle(bad));
+  await assert.rejects(c.appendReadingIdentities(bundle,[{...d,storeId:'t'}],'device'));
+  await assert.rejects(c.appendReadingIdentities(bundle,[d,d],'device'));
+  const v=next.ops.find(o=>o.type==='visit');
+  next.ops.push(c.revision('visit','added',{...v.data,text:'新增的虛構拜訪。'},[],'device'));
+  assert.ok(r.peopleReadingRefreshDecision(next,'s').needed);
+  const {plan}=r.peopleReadingRequest(next,'s');
+  input.result.basis=plan.basis;
+  input.result.coveredRevisions=plan.sources.map(s=>s.revisionId);
+  input.result.people[0].items[0].text+='再次整理';
+  const saved=await r.applyPeopleReading(next,input,r.preparePeopleReading(next,input),'device',new Date().toISOString(),'automatic');
+  const id=r.currentPeopleReading(saved,'s').current.id;
+  const rules=c.readingIdentities(saved,'s');
+  assert.notEqual(id,readingId);
+  for(const i of [0,2])assert.equal(c.readingIdentityMatch(rules,id,i,input.result.people[i]).label,d.label);
+  assert.equal(c.readingIdentityMatch(rules,id,0,{...input.result.people[0],items:input.result.people[1].items}),null);
+  assert.equal(r.peopleReadingRefreshDecision(saved,'s').needed,false);
+});
