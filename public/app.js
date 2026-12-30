@@ -1,3 +1,4 @@
+import {mdpfState, appendMDPF} from "./core.js";
 import {readingIdentities, readingIdentityMatch, appendReadingIdentities} from './core.js';
 import { dashuFeedbackAnswers, dashuFeedbackState, dashuFeedbackForm, applyDashuFeedback, exportDashuFeedback, dashuExportFilename } from './core.js';
 import { visitTrashState, applyVisitTrashAction, expiredVisitTrash, purgeExpiredVisitNotes } from './core.js';
@@ -2666,7 +2667,108 @@ function readingReminderOverlap(text,reminder) {
   const note=compact(text),target=compact(reminder);
   return !!note&&note.length<=80&&(note===target||(note.length>=12&&target.includes(note.slice(-12))));
 }
+// Keep the textarea mounted throughout composition and encrypted draft writes.
+let mdpfEditor = null;
+function mdpfHTML(store) {
+  const {heads, history} = mdpfState(payload.bundle, store);
+  const draft = payload.mdpfDrafts?.find(d => d.store === store);
+  const versions = items => items.map(n => `<article class="brief-item"><small>${esc(dateText(n.at))}</small><pre>${esc(n.text)}</pre></article>`).join('');
+  const conflict = heads.length > 1;
+  const current = conflict ? '<p class="error">有多個版本，請逐一核對後整合。</p>' + versions(heads)
+    : heads.length ? `<button type="button" class="mdpf-text" data-mdpf="edit">${esc(heads[0].text)}</button>` : '';
+  return `<section id="mdpf" class="visit-brief-section" data-store="${esc(store)}">
+    <div class="section-row">${heads.length ? '<button type="button" class="text-button mdpf-title" data-mdpf="toggle" aria-expanded="true" aria-controls="mdpf-current">▼ 2027 MDPF🔥</button>' : '<h3>2027 MDPF🔥</h3>'}
+    ${heads.length ? `<button type="button" class="text-button" data-mdpf="edit">${conflict?'核對整合':'修改'}</button>` : ''}</div>
+    <div id="mdpf-current">${current}${history.length ? `<details><summary>修改歷史 · ${history.length} 筆</summary>${versions(history)}</details>` : ''}</div>
+    ${draft || !heads.length ? `<button type="button" class="secondary" data-mdpf="edit">${draft?'繼續編輯草稿':'＋ 新增內文'}</button>` : ''}
+    <div id="mdpf-form" hidden></div></section>`;
+}
+function startMDPF(section) {
+  if (busy || updateHolding || syncInProgress || pendingLock || singleStoreContext || editorContext || inlineTextContext || reminderContext || payload.inlineTextDraft)
+    return toast('請先完成目前的編輯或同步。');
+  const store = section.dataset.store;
+  const {heads, basis} = mdpfState(payload.bundle, store);
+  const draft = payload.mdpfDrafts?.find(d => d.store === store);
+  const before = heads.length === 1 ? heads[0].text : '';
+  const form = $('mdpf-form');
+  const ctx = mdpfEditor = {store, basis, draftBasis:draft?.basis ?? basis, before, heads, form, chain:Promise.resolve(), blocked:[]};
+  for (const node of [...$('review').children, ...$('review-body').children]) {
+    if (node.contains(section) || node.inert) continue;
+    node.inert = true; ctx.blocked.push(node);
+  }
+  section.classList.add('mdpf-editing');
+  $('mdpf-current').hidden = heads.length < 2 && !draft;
+  form.hidden = false;
+  form.innerHTML = `<h3>2027 MDPF🔥</h3>
+    ${draft && JSON.stringify(basis)!==JSON.stringify(draft.basis)?'<p class="error">草稿建立後有新版本，請對照上方內文再修改。</p>':''}
+    <textarea rows="5" id="mdpf-input" aria-label="2027 MDPF 內文" placeholder="輸入 2027 MDPF 內文…" autocomplete="off"></textarea>
+    <div class="inline-edit-actions"><button type="button" data-mdpf="cancel">取消修改</button><button type="button" class="primary" data-mdpf="review">檢查並儲存修改</button></div>
+    <div id="mdpf-preview" hidden></div><small id="mdpf-state" role="status"></small><p class="error" role="alert" id="mdpf-error"></p>`;
+  const input = ctx.input = $('mdpf-input');
+  input.value = draft?.text ?? before;
+  input.oninput = event => {
+    $('mdpf-error').textContent = ''; $('mdpf-state').textContent = '';
+    clearTimeout(ctx.timer);
+    if (!event.isComposing) ctx.timer = setTimeout(()=>saveMDPFDraft(ctx),500);
+  };
+  input.oncompositionend = () => input.oninput({});
+  input.focus();
+}
+function remainingDrafts(ctx) {
+  return (payload.mdpfDrafts || []).filter(d => d.store !== ctx.store);
+}
+function saveMDPFDraft(ctx) {
+  clearTimeout(ctx.timer);
+  ctx.chain = ctx.chain.then(async () => {
+    if (ctx !== mdpfEditor || ctx.finishing || !payload) return;
+    const text = ctx.input.value;
+    const drafts = remainingDrafts(ctx);
+    drafts.push({store:ctx.store, basis:ctx.draftBasis, text});
+    await persist({...payload, mdpfDrafts:drafts});
+    if (ctx === mdpfEditor && text === ctx.input.value) $('mdpf-state').textContent = '草稿已加密保存在本機。';
+  }).catch(()=>{ if (ctx === mdpfEditor) $('mdpf-error').textContent = '草稿未保存，請保留輸入並重新儲存。'; });
+}
+function reviewMDPF(ctx) {
+  const text = ctx.input.value;
+  if (!text.trim() || text.length > 20000) return $('mdpf-error').textContent = '請輸入 1 至 20,000 字的內文。';
+  const diff = diffTextSegments(ctx.before, text);
+  ctx.after = text;
+  ctx.input.hidden = true;
+  ctx.form.querySelector('.inline-edit-actions').hidden = true;
+  const preview = $('mdpf-preview');
+  preview.hidden = false;
+  preview.innerHTML = `<div class="quick-text-compare">${ctx.before ? `<section><h3>修改前</h3><pre>${diffSegmentsHTML(diff.before)}</pre></section>` : ''}
+    <section><h3>本次內容</h3><pre>${diffSegmentsHTML(diff.after)}</pre></section></div>
+    ${ctx.heads.length>1?'<p>確認後會以本次內容整合上方所有版本，舊版均保留。</p>':''}
+    <div class="inline-edit-actions"><button type="button" data-mdpf="back">返回修改</button><button type="button" data-mdpf="save" class="primary">確認儲存</button></div>`;
+  preview.scrollIntoView({block:'nearest'});
+}
+async function finishMDPF(ctx, save) {
+  clearTimeout(ctx.timer); ctx.finishing = true;
+  try {
+    await ctx.chain;
+    const original = payload, epoch = syncEpoch;
+    const guard = () => {
+      if (!original || original !== payload || ctx !== mdpfEditor || epoch !== syncEpoch ||
+          pendingLock || document.hidden || updateHolding || syncInProgress || !ctx.form.isConnected ||
+          $('review').dataset.singleStoreId !== ctx.store || (save && ctx.after !== ctx.input.value))
+        throw Error('工作階段變動，請重新核對。');
+    };
+    guard();
+    const bundle = save ? await appendMDPF(original.bundle,ctx.store,ctx.basis,ctx.after,original.device) : original.bundle;
+    const changed = bundle !== original.bundle;
+    const drafts = remainingDrafts(ctx);
+    if (changed || drafts.length !== (original.mdpfDrafts?.length || 0))
+      await persist({...original,bundle,dirty:original.dirty || changed,mdpfDrafts:drafts},{guard});
+    for (const node of ctx.blocked) node.inert = false;
+    mdpfEditor = null;
+    $('mdpf').outerHTML = mdpfHTML(ctx.store);
+    if (changed) { render(); toast('MDPF 已儲存於本機。'); }
+    $('mdpf').scrollIntoView({block:'nearest'});
+  } finally { ctx.finishing = false; }
+}
 function openVisitBrief(storeId, { capture = false, restoreDraft = null, preservePosition = false } = {}) {
+  if (mdpfEditor) return;
   const review = $('review'), reviewBody = $('review-body');
   const preserving = preservePosition && review.open && review.dataset.singleStoreId === storeId;
   const preserved = preserving ? {
@@ -2705,7 +2807,7 @@ function openVisitBrief(storeId, { capture = false, restoreDraft = null, preserv
       ${storeAttendanceHTML(storeId, true)}${storeSupervisionHTML(brief.store)}${storeMergeOriginsHTML(brief.store)}
     </details>
     ${reminders}
-  </div>${monthlyAnalysisStoreHTML(brief.store,'attention')}${singleStoreCaptureHTML()}<section id="people-reading-panel" class="visit-brief-section">${peopleReadingHTML(storeId)}</section>${storeOriginalTextHTML(brief.store)}<details id="people-reading-formal-home"><summary>其他既有關係線索與審核歷史</summary>${storeInsightsHTML(storeId)}</details>${brief.followups.length ? `<section class="visit-brief-section brief-followups"><h3>明確填寫的下次跟進</h3>${followups}</section>` : ''}<details class="brief-history" ${preserved ? preserved.historyOpen ? 'open' : '' : 'open'}><summary>既有拜訪原文 · 全部 ${history.length} 筆（可直接修改）</summary><p class="muted">點原文可修改；核對後保存新版本，全部原文與歷史保留。</p>${historyHTML}</details>${monthlyAnalysisStoreHTML(brief.store,'saved')}${externalCSVButton(storeId)}<details class="brief-secondary" ${preserved?.secondaryOpen ? 'open' : ''}><summary>查看人物、主題、原文候選與最近拜訪原文</summary><div class="candidate-disclaimer"><strong>內容來源與限制</strong><p>只排列你已填寫的欄位、正式拜訪原文與可追溯候選；不生成或改寫正式拜訪內容。只把全半形、英文字母大小寫與空白差異視為相同內容，標點或用詞不同仍分開；完整歷史永遠保留每一筆。</p></div>${explicit}<section class="visit-brief-section"><h3>原文候選提示</h3><p class="muted">點選每個候選可核對命中的原句、來源與原文狀態。</p><div class="candidate-chip-list">${candidates}</div></section><section class="visit-brief-section"><h3>最近 ${recentCount} 筆拜訪原文${brief.recent.length < recentCount ? ` · 合併顯示 ${brief.recent.length} 組` : ''}</h3>${recent}</section></details>`;
+  </div>${monthlyAnalysisStoreHTML(brief.store,'attention')}${singleStoreCaptureHTML()}<section id="people-reading-panel" class="visit-brief-section">${peopleReadingHTML(storeId)}</section>${storeOriginalTextHTML(brief.store)}<details id="people-reading-formal-home"><summary>其他既有關係線索與審核歷史</summary>${storeInsightsHTML(storeId)}</details>${mdpfHTML(storeId)}${brief.followups.length ? `<section class="visit-brief-section brief-followups"><h3>明確填寫的下次跟進</h3>${followups}</section>` : ''}<details class="brief-history" ${preserved ? preserved.historyOpen ? 'open' : '' : 'open'}><summary>既有拜訪原文 · 全部 ${history.length} 筆（可直接修改）</summary><p class="muted">點原文可修改；核對後保存新版本，全部原文與歷史保留。</p>${historyHTML}</details>${monthlyAnalysisStoreHTML(brief.store,'saved')}${externalCSVButton(storeId)}<details class="brief-secondary" ${preserved?.secondaryOpen ? 'open' : ''}><summary>查看人物、主題、原文候選與最近拜訪原文</summary><div class="candidate-disclaimer"><strong>內容來源與限制</strong><p>只排列你已填寫的欄位、正式拜訪原文與可追溯候選；不生成或改寫正式拜訪內容。只把全半形、英文字母大小寫與空白差異視為相同內容，標點或用詞不同仍分開；完整歷史永遠保留每一筆。</p></div>${explicit}<section class="visit-brief-section"><h3>原文候選提示</h3><p class="muted">點選每個候選可核對命中的原句、來源與原文狀態。</p><div class="candidate-chip-list">${candidates}</div></section><section class="visit-brief-section"><h3>最近 ${recentCount} 筆拜訪原文${brief.recent.length < recentCount ? ` · 合併顯示 ${brief.recent.length} 組` : ''}</h3>${recent}</section></details>`;
   $('review-persistent-actions').classList.remove('capture-active');
   $('review-persistent-actions').innerHTML = singleStoreIdleActions(storeId);
   $('review-persistent-actions').hidden = false;
@@ -4781,6 +4883,36 @@ async function exportArchive(id) {
   const envelope = await seal(old.bundle, archived.unlockKey, archived.envelope);
   download(JSON.stringify({ format: 'pharmacy-backup-1', envelope }), 'pharmacy-isolated-old-vault.pharmabackup', 'application/octet-stream');
 }
+function flushMDPFOnHide() {
+  if (mdpfEditor && !busy) saveMDPFDraft(mdpfEditor);
+}
+window.addEventListener('pagehide',flushMDPFOnHide);
+document.addEventListener('visibilitychange',()=>{ if (document.hidden) flushMDPFOnHide(); });
+document.addEventListener('click',event=>{
+  const button = event.target.closest('#review #mdpf [data-mdpf]');
+  if (!button) return;
+  event.preventDefault(); event.stopImmediatePropagation();
+  if (busy || updateHolding) return;
+  const action = button.dataset.mdpf, ctx = mdpfEditor;
+  if (!ctx && action === 'toggle') {
+    const box = $('mdpf-current');
+    box.hidden = !box.hidden;
+    button.setAttribute('aria-expanded', String(!box.hidden));
+    button.textContent = (box.hidden?'▶':'▼') + ' 2027 MDPF🔥';
+  }
+  if (!ctx && action === 'edit') return startMDPF(button.closest('#mdpf'));
+  if (!ctx) return;
+  if (action === 'review') return reviewMDPF(ctx);
+  if (action === 'back') {
+    $('mdpf-preview').hidden = true;
+    ctx.form.querySelector('.inline-edit-actions').hidden = ctx.input.hidden = false;
+    ctx.input.focus();
+  }
+  if (action === 'save' || action === 'cancel') {
+    if (action === 'cancel' && ctx.input.value !== ctx.before && !confirm('放棄這間門市未儲存的 MDPF 修改和草稿？')) return;
+    return run(()=>finishMDPF(ctx,action==='save'),'mdpf-error');
+  }
+},true);
 function openRepairPair() {
   $('review-title').textContent = '重新配對此裝置';
   $('review-body').innerHTML = '<form id="repair-pair-form"><p>保留本機資料，使用 Mac 管理頁新產生的配對碼重新連線。確認前不會送出配對碼或修改資料。</p><label>一次性配對碼<input id="repair-pair-code" autocomplete="off" autocapitalize="none" spellcheck="false" required></label><p id="repair-pair-error" class="error" role="alert"></p><div class="dialog-footer"><button type="button" data-close="review">取消</button><button type="submit" class="primary">確認重新配對</button></div></form>';
@@ -5161,6 +5293,7 @@ else {
 $('review').addEventListener('change', event => { if (event.target.id === 'conflict-baseline') run(() => { versionReview.baseline = event.target.value; renderConflictReview(); }); });
 $('review').addEventListener('cancel', event => {
   if (busy) { event.preventDefault(); return; }
+  if (mdpfEditor) { event.preventDefault(); toast('請先完成或取消 MDPF 修改。'); return; }
   if (singleStoreContext) { event.preventDefault(); void run(closeSingleStoreReview, 'single-store-error'); }
 });
 

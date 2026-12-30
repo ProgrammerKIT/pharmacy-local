@@ -932,6 +932,7 @@ function validateExternalCSVSources(sources,seen) {
 }
 export function validData(type, d) {
   if (!plain(d)) return false;
+  if (d.mdpf2027 !== undefined && (type !== "source" || !validMDPF(d))) return false;
   if (d.readingIdentities!==undefined&&(type!=='source'||!plain(d.readingIdentities)||!supervisionKeys(d,['file','list','blob','batch','rows','headers','encoding','delimiter','readingIdentities'])))return false;
   if (d.externalCSV !== undefined && (type !== 'source' || !validExternalCSV(d.externalCSV) || Object.keys(d).some(k=>!['file','list','batch','blob','rows','headers','encoding','delimiter','externalCSV'].includes(k)))) return false;
   if (d.monthlyPlanning !== undefined && (type !== 'source' || !validMonthlyPlanning(d.monthlyPlanning) || Object.keys(d).some(k=>!['file','list','blob','batch','rows','headers','encoding','delimiter','monthlyPlanning'].includes(k)))) return false;
@@ -1118,10 +1119,19 @@ function validateBundleContents(b) {
     const parent = seen.get(p);
     if (!parent || parent.entity !== o.entity || parent.type !== o.type || parent.id === o.id) throw new Error('版本鏈結不完整。');
   }
+  for (const op of sourceEntities.values()) {
+    const note = op.data.mdpf2027;
+    if (!note) continue;
+    if (!storeEntities.has(note.store) || !Object.hasOwn(b.blobs, op.data.blob) ||
+        dec.decode(unb64(b.blobs[op.data.blob])) !== JSON.stringify(note) ||
+        note.previous.some(id => seen.get(id)?.data.mdpf2027?.store !== note.store))
+      throw Error('MDPF 門市、歷史版本或原件不符。');
+  }
+  const dependencies = o => o.data.mdpf2027?.previous ?? o.parents;
   // Kahn's algorithm checks cycles without recursive stack growth.
-  const degree = new Map(b.ops.map(o => [o.id, o.parents.length])), children = new Map();
-  for (const o of b.ops) for (const p of o.parents) { if (!children.has(p)) children.set(p, []); children.get(p).push(o.id); }
-  const queue = b.ops.filter(o => !o.parents.length).map(o => o.id); let count = 0;
+  const degree = new Map(b.ops.map(o => [o.id, dependencies(o).length])), children = new Map();
+  for (const o of b.ops) for (const p of dependencies(o)) { if (!children.has(p)) children.set(p, []); children.get(p).push(o.id); }
+  const queue = b.ops.filter(o => !dependencies(o).length).map(o => o.id); let count = 0;
   for (let i = 0; i < queue.length; i++) { count++; for (const c of children.get(queue[i]) || []) { degree.set(c, degree.get(c) - 1); if (!degree.get(c)) queue.push(c); } }
   if (count !== b.ops.length) throw new Error('版本鏈結形成循環。');
   for (const [id, blob] of Object.entries(b.blobs)) if (!/^[a-f0-9]{64}$/.test(id) || typeof blob !== 'string' || blob.length > 4200000 || !/^[A-Za-z0-9+/]*={0,2}$/.test(blob)) throw new Error('附件格式或大小不符。');
@@ -3567,4 +3577,37 @@ export function readingIdentityMatch(groups,readingId,index,person){
       p.items.some(i=>i.evidence.some(e=>person.items.some(j=>j.evidence.some(f=>
         e.visitId===f.visitId&&e.revisionId===f.revisionId&&e.quote===f.quote))))));
   return hits.length===1?hits[0]:null;
+}
+
+// A store's annual note is independent of visits, store edits and people-reading inputs.
+// Each save adds an immutable source. Concurrent tips require explicit reconciliation.
+function validMDPF(d) {
+  const n = d.mdpf2027;
+  return plain(n) && Object.keys(n).sort().join(',') === 'previous,store,text' &&
+    str(n.store,100) && !!n.store && str(n.text) && !!n.text.trim() &&
+    ids(n.previous) && new Set(n.previous).size === n.previous.length &&
+    Object.keys(d).sort().join(',') === 'batch,blob,delimiter,encoding,file,headers,list,mdpf2027,rows' &&
+    d.file === 'MDPF-2027.json' && d.list === '2027 MDPF' && d.rows === 1 &&
+    d.encoding === 'UTF-8' && d.delimiter === '' && d.headers?.length === 0;
+}
+export function mdpfState(bundle, store) {
+  const entries = bundle.ops.filter(op => op.type === 'source' && op.data.mdpf2027?.store === store)
+    .map(op => ({id:op.id, at:op.at, ...op.data.mdpf2027}))
+    .sort((a,b) => b.at.localeCompare(a.at) || b.id.localeCompare(a.id));
+  const replaced = new Set(entries.flatMap(e => e.previous));
+  const heads = entries.filter(e => !replaced.has(e.id));
+  return {heads, history:entries.filter(e => replaced.has(e.id)), basis:heads.map(e=>e.id).sort()};
+}
+export async function appendMDPF(bundle, store, basis, text, device) {
+  const target = project(bundle).find(r => r.type === 'store' && r.id === store);
+  if (!target || target.deleted || target.conflict || target.csvIdentityPending) throw Error('門市狀態有變動，請先核對。');
+  const {heads, basis:previous} = mdpfState(bundle, store);
+  if (JSON.stringify(previous) !== JSON.stringify(basis)) throw Error('MDPF 已有新版本，請重新核對。');
+  if (!str(text) || !text.trim()) throw Error('請輸入 1 至 20,000 字的內文。');
+  if (heads.length === 1 && heads[0].text === text) return bundle;
+  const mdpf2027 = {store, previous, text};
+  const raw = enc.encode(JSON.stringify(mdpf2027)), blob = await hashBytes(raw);
+  const op = revision('source',uuid(),{file:'MDPF-2027.json',list:'2027 MDPF',blob,batch:uuid(),
+    rows:1,headers:[],encoding:'UTF-8',delimiter:'',mdpf2027},[],device);
+  return validateBundle({...bundle,ops:[...bundle.ops,op],blobs:{...bundle.blobs,[blob]:b64(raw)}});
 }
