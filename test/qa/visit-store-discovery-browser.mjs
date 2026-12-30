@@ -137,7 +137,11 @@ async function readOnlyAcceptance(width) {
     for (const reminder of [pendingTask, everyReminder, legacyReminder]) assert.ok((await page.locator('#review-body').innerText()).includes(reminder));
     assert.match(await page.locator('.brief-history > summary').innerText(), /全部 0 筆/);
     assert.equal(await page.locator('#review [data-brief-visit]').count(), 0);
+    const info = page.locator('#review .visit-brief-head > summary');
+    assert.doesNotMatch(await page.locator('#review-body').innerText(), /正式拜訪紀錄|尚無已確認的拜訪日期|分區來源|要求更新本店速覽/);
+    await info.click();
     assert.match(await page.locator('#review .visit-brief-head').innerText(), /0 筆正式拜訪紀錄/);
+    await info.click();
     geometries.push(await geometry(page, width, 'single-store-zero-history'));
     await page.locator('#review [data-start-single-store-capture]').click();
     await page.locator('#single-store-capture-form').waitFor({ state: 'visible' });

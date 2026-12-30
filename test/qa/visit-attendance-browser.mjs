@@ -68,7 +68,7 @@ async function isolated(width, { empty = false } = {}) {
     const bytes = new TextEncoder().encode('name,note\r\nSynthetic,immutable source\r\n'), blob = await c.hashBytes(bytes); bundle.blobs[blob] = c.b64(bytes);
     bundle.ops.push(c.revision('source', 'qa-source', { file: 'fictional-attendance.csv', list: 'Fictional', blob, batch: 'qa', rows: 1, headers: ['name', 'note'], encoding: 'utf-8', delimiter: ',' }, [], 'qa'));
     c.validateBundle(bundle);
-    await db.writeLocal(await c.seal({ schema: 1, device: 'qa-device', deviceName: 'Fictional Keyboard QA', token: null, bundle, dirty: false, serverVersion: 0, lastSync: null, lastHealthAudit: new Date().toISOString() }, key, meta, 'device'), 0, key);
+    await db.writeLocal(await c.seal({ schema: 1, device: 'qa-device', deviceName: 'Fictional Keyboard QA', token: null, bundle, dirty: false, pendingSync: { entities: [], unknown: false }, serverVersion: 0, lastSync: null, lastHealthAudit: new Date().toISOString() }, key, meta, 'device'), 0, key);
     return bundle;
   }, empty);
   await page.goto(origin + '/'); await page.locator(empty ? '#gate-form' : '#workspace').waitFor({ state: 'visible' }); await page.waitForTimeout(180);
@@ -143,7 +143,7 @@ async function prepare(t, route, phase) {
     selector = '#review [data-inline-edit-text="qa-note"]'; expectedValue = await page.locator(selector).innerText() + '\n' + text;
     await (await explicitText(page, selector)).fill(expectedValue);
     await stored(page, value => value.payload.inlineTextDraft?.after === expectedValue);
-    await page.locator('#review [data-inline-review="qa-note"]').click();
+    await page.locator('#review [data-inline-review="qa-note"]:has-text("檢查並儲存修改")').click();
     await page.locator('#quick-text-dialog').waitFor({ state: 'visible' });
     assert.ok(await page.locator('#quick-text-dialog .quick-diff-added').count());
     assert.equal(await page.locator('#visit-attendance-dialog').isVisible(), false, 'Diff preview cannot record attendance');
@@ -205,6 +205,7 @@ async function confirm(t, checked, before) {
 }
 async function summary(page) {
   await openStore(page);
+  await page.locator('#review .visit-brief-head > summary').click();
   const text = await page.locator('#review .store-attendance').innerText();
   assert.match(text, /最近拜訪：/); assert.match(text, /今天|0\s*天/);
   const history = page.locator('#review .attendance-history'); await history.locator(':scope > summary').click();

@@ -100,7 +100,7 @@ try {
  for(const width of [1280,393]) {
   const h=await isolated(width),{page}=h;page.on('dialog',d=>d.accept());
   const original=await snapshot(page),boss=original.records.find(r=>r.supervisorKey);
-  const open=async()=>{await page.locator('.rail [data-view="stores"]').click();await page.locator('#customer-list [data-visit-brief="qa-existing"]').click();await page.locator('[data-open-supervisor]').click();await page.locator('#supervisor-note-form').waitFor();};
+  const open=async()=>{await page.locator('.rail [data-view="stores"]').click();await page.locator('#customer-list [data-visit-brief="qa-existing"]').click();if(!await page.locator('[data-open-supervisor]').isVisible())await page.locator('#review .visit-brief-head > summary').click();await page.locator('[data-open-supervisor]').click();await page.locator('#supervisor-note-form').waitFor();};
   await open();
   assert.equal(await page.locator('#graph-wrap').isVisible(),false);
   const layout=await page.locator('#focus-detail').evaluate(e=>({relations:e.querySelector('.simple-relations').offsetTop,notes:e.querySelector('.simple-note-section').offsetTop}));assert.ok(layout.relations<layout.notes);
@@ -112,7 +112,7 @@ try {
   await page.locator('#supervisor-note-status').filter({hasText:'草稿已加密'}).waitFor();
   assert.equal((await snapshot(page)).payload.supervisorDraft.relationshipNotes,'虛構店長的培訓交流經驗');
   await page.reload();await page.locator('#workspace').waitFor({state:'visible'});await page.locator('[data-supervisor-resume]').click();assert.equal(await page.locator('#supervisor-personal-note').inputValue(),'虛構私人筆記：<script>不執行</script>');
-  await page.locator('#supervisor-note-form button[type=submit]').click();await page.locator('#supervisor-note-status').filter({hasText:'已儲存；'}).waitFor();
+  await page.locator('#supervisor-note-form button[type=submit]').click();await page.locator('#supervisor-note-status').filter({hasText:'已儲存於本機；'}).waitFor();
   const after=await snapshot(page);assert.equal(after.payload.supervisorDraft,null);assert.equal(after.records.find(r=>r.id===boss.id).relationshipNotes,'虛構店長的培訓交流經驗');assert.deepEqual(after.payload.bundle.ops.slice(0,original.payload.bundle.ops.length),original.payload.bundle.ops);assert.deepEqual(after.records.filter(r=>r.type==='visit'),original.records.filter(r=>r.type==='visit'));
   const reviews=after.records.find(r=>r.id===boss.id).relationshipReviews;assert.equal(reviews.length,3);assert.equal(reviews.at(-1).status,'rejected');
   await page.screenshot({path:path.join(outputDir,`supervisor-relationships-${width}.png`),fullPage:true});

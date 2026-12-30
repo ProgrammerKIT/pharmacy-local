@@ -8,7 +8,7 @@ function harness(bundle){const x=vm.createContext({...c,...r,payload:{bundle},pe
 vm.runInContext(part('function confirmedVisitHighlightsHTML(','function insightReviewArchiveHTML(')+part('const PEOPLE_RELATION_LABELS=','function refreshPeopleReadingPanel('),x);return x;}
 test('both confirmed legacy conclusions are visible even without AI reading, and pending/rejected/history are not promoted',()=>{
 const b=makeFixture(c),x=harness(b),before=JSON.stringify(b);x.peopleReadingViews.set('qa-insight-a',{state:'missing'});
-const html=x.peopleReadingHTML('qa-insight-a');const top=html.slice(0,html.indexOf('people-reading-status'));
+const html=x.peopleReadingHTML('qa-insight-a');const top=html.slice(0,html.indexOf('<details class="people-reading-tools"'));
 assert.match(top,/本店已確認重點/);assert.equal((top.match(/data-confirmed-highlight=/g)||[]).length,2);assert.match(top,/人物關係/);assert.match(top,/客群與互動/);assert.doesNotMatch(top,/<details/);
 assert.equal(x.confirmedVisitHighlightsHTML('qa-insight-b'),'');assert.equal(JSON.stringify(b),before);
 });
