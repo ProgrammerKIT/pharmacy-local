@@ -228,7 +228,7 @@ function storeRemindersHTML(store, inBrief = false) {
   const tasks = reminderTasksHTML(store, true, inBrief);
   const legacy = (store.nextRemember || '').split(/\r\n|\n|\r/).filter(line => !recurringReminderIncludes(store.everyTimeMust, line)).join('\n');
   const next = tasks + (legacy.trim() ? `<div><strong>下次記得（尚未轉成任務）</strong><p>${esc(legacy)}</p></div>` : '');
-  const link = `<button type="button" class="text-button store-reminder-edit" data-store-reminder="${esc(store.id)}">${inBrief && (next || recurring) ? '修改門市提醒' : '新增／修改門市提醒'}</button>`;
+  const link = `<button type="button" class="text-button store-reminder-edit" data-store-reminder="${esc(store.id)}">${inBrief ? (next || recurring ? '修改門市提醒' : '＋ 新增提醒') : '新增／修改門市提醒'}</button>`;
   const nextSection = next ? `<div class="${inBrief ? 'brief-reminders' : 'store-memory'}">${next}${link}</div>` : `<div class="store-memory empty">${link}</div>`;
   return recurring + nextSection;
 }
@@ -587,8 +587,14 @@ function storeAttendance(storeId) {
   if (!attendanceCache.summaries.has(storeId)) attendanceCache.summaries.set(storeId, visitAttendanceForStore({ ops: attendanceCache.grouped.get(storeId) || [] }, storeId));
   return attendanceCache.summaries.get(storeId);
 }
-function storeAttendanceHTML(storeId, history = false) {
+function storeAttendanceHTML(storeId, history = false, compact = false) {
   const summary = storeAttendance(storeId);
+  if (compact) {
+    if (summary.hasFutureDates) return '<span class="brief-date-warning">拜訪日超前，請核對時間</span>';
+    if (!summary.latestDate) return '';
+    const when = summary.daysSince === 0 ? '今天已拜訪' : '上次 ' + summary.daysSince + ' 天前';
+    return '<span class="brief-elapsed">' + esc(when) + '</span>';
+  }
   const elapsed = `距離${summary.daysSince} 天`;
   const text = summary.latestDate ? `最近拜訪：${summary.latestDate} · ${summary.hasFutureDates ? '日期晚於今天，請核對裝置時間' : elapsed}` : '尚無已確認的拜訪日期';
   return `<div class="store-attendance">${esc(text)}${history && summary.history.length ? `<details class="attendance-history"><summary>已確認拜訪日 · ${summary.history.length} 天</summary><p class="muted">以台北日期計算；同日多次勾選合併顯示，以下保留每次確認來源。</p>${summary.history.map(day => `<section data-attendance-date="${esc(day.date)}"><strong>${esc(day.date)}</strong>${day.occurrences.map(item => `<p>${esc(new Date(item.at).toLocaleTimeString('zh-TW', { timeZone: 'Asia/Taipei', hour12: false }))} · ${item.type === 'visit' ? '拜訪筆記儲存時確認' : item.type === 'source' ? '現場回報儲存時人工確認' : '門市資料／待辦儲存時確認'}<small>來源版本：${esc(item.revisionId)}</small></p>`).join('')}</section>`).join('')}</details>` : ''}</div>`;
@@ -2451,19 +2457,21 @@ function distinctReadingRows(rows){
   });
 }
 function peopleCardSections(rows){
-  const sections=[['confirmed','人工已確認的連結或關係'],['review','保留的人工核對'],['local','本店人物 · AI 整理'],['candidate','疑似同一人 · 待核對'],['historical','歷史人物'],['mentioned','其他門市提及'],['uncertain','稱呼待釐清']];
+  const sections=[['confirmed','已確認的連結或關係'],['review','保留的人工核對'],['local','本店人物 · AI'],['candidate','疑似同一人 · 待核對'],['historical','歷史人物'],['mentioned','其他門市提及'],['uncertain','稱呼待釐清']];
   return sections.map(([kind,title])=>{
     const selected=rows.filter(row=>row.section===kind);
     if(!selected.length)return '';
     return `<section class="people-tier people-tier-${kind}"><h3>${title}</h3>${selected.map(row=>row.html).join('')}</section>`;
   }).join('')||'<p class="muted">未能安全辨識本店人物，請查看完整原文。</p>';
 }
-function peopleReadingBodyHTML(storeId,view) {
+function peopleReadingBodyHTML(storeId,view,reference=null) {
   if(!view?.protection?.preserveHuman){
     if(!payload?.bundle||!readingIdentities(payload.bundle,storeId).length)return peopleReadingCardsHTML(storeId,view);
     const current=[];
     const extra=peopleReadingCardsHTML(storeId,view,null,current);
-    return extra+peopleCardSections(linkedReadingRows(storeId,current))+identityHistory(storeId);
+    const history=identityHistory(storeId);
+    if(reference)reference.push(history);
+    return extra+peopleCardSections(linkedReadingRows(storeId,current))+(reference?'':history);
   }
   const rows=[],sources=[];
   let extra='';
@@ -2481,20 +2489,34 @@ function peopleReadingBodyHTML(storeId,view) {
   }
   for(const candidate of view.candidateViews||[])extra+=peopleReadingCardsHTML(storeId,candidate,null,rows);
   const visible=distinctReadingRows(linkedReadingRows(storeId,rows));
-  const intro='<p class="muted">保留原判斷與當時原句。新版內容獨立核對，未自動沿用舊裁定。</p>';
-  return intro+extra+peopleCardSections(visible)+identityHistory(storeId)+(sources.length?'<details><summary>保留的來源版本</summary>'+sources.join('<br>')+'</details>':'');
+  const archive='<p class="muted">保留原判斷與當時原句。新版內容獨立核對，未自動沿用舊裁定。</p>'+identityHistory(storeId)+(sources.length?'<details><summary>保留的來源版本</summary>'+sources.join('<br>')+'</details>':'');
+  if(reference)reference.push(archive);
+  return extra+peopleCardSections(visible)+(reference?'':archive);
 }
 function peopleReadingHTML(storeId) {
-  const highlights = confirmedVisitHighlightsHTML(storeId)+readingProgressHTML(storeId,peopleReadingViews.get(storeId));
+  const highlights = confirmedVisitHighlightsHTML(storeId);
   const view=peopleReadingViews.get(storeId),data=view?.result;
   const state=view?.protection?.preserveHuman?'原人工判斷保持有效，新 AI 解讀獨立保存':view?.state==='automatic'&&data?.basis===view.basis?'AI 已整理至目前筆記版本（尚未人工核對）':view?.state==='success'&&data?.basis===view.basis?'已核對至目前筆記版本':view?.state==='conflict'?'有不同整理版本，請重新核對':view?.unchangedNotes?'門市版本已變，原整理仍涵蓋正式筆記':view?.state==='stale'?'有新來源，待重新整理':'尚未整理';
-  const actions=`${view?.state==='automatic'?`<button type="button" data-reading-approve="${esc(storeId)}">${view.protection?.preserveHuman?'核對下方新 AI 速覽':'核對這份速覽'}</button>`:''}<details><summary>手動單店工具（備援）</summary><div class="people-reading-actions"><button type="button" data-reading-export="${esc(storeId)}">準備本店整理資料</button><button type="button" data-reading-import="${esc(storeId)}">載入整理結果並核對</button><input type="file" accept=".json,application/json" data-reading-file="${esc(storeId)}" hidden></div><p class="muted">只在需要手動處理時使用；日常由批次排程接手，不必逐店下載。</p></details>`;
+  const actions=`${view?.state==='automatic'?`<button type="button" data-reading-approve="${esc(storeId)}">${view.protection?.preserveHuman?'核對新版 AI 速覽':'核對這份速覽'}</button>`:''}<details><summary>手動單店工具（備援）</summary><div class="people-reading-actions"><button type="button" data-reading-export="${esc(storeId)}">準備本店整理資料</button><button type="button" data-reading-import="${esc(storeId)}">載入整理結果並核對</button><input type="file" accept=".json,application/json" data-reading-file="${esc(storeId)}" hidden></div><p class="muted">只在需要手動處理時使用；日常由批次排程接手，不必逐店下載。</p></details>`;
 
   const history=view?.history?.length?`<details><summary>人物速覽歷史 · ${view.history.length} 份</summary>${view.history.map(h=>`<details><summary>${h.peopleReading.mode==='automatic'?'AI 整理':'人工核對'} · ${esc(dateText(h.peopleReading.approvedAt||h.peopleReading.generatedAt))} · ${esc(h.id)}</summary><pre>${esc(JSON.stringify(h.peopleReading.result,null,2))}</pre></details>`).join('')}</details>`:'';
-  if(!data&&!view?.protection?.preserveHuman)return `<h2>到店前先掃這一區</h2>${highlights}<p class="people-reading-status" role="status">${esc(state)}</p>${peopleReadingRecoveryHTML(storeId,view)}<details class="people-reading-tools"><summary>速覽核對與整理工具</summary>${actions}${payload?.bundle?peopleRelationshipHistoryHTML(storeId):''}${history}</details>`;
+  const available=!!data||!!view?.protection?.preserveHuman;
+  const progress=readingProgress(storeId,view);
+  const urgent=progress.warn||view?.state==='failed'||progress.job?.state==='ready';
+  const status=readingProgressHTML(storeId,view);
+  const reference=[];
+  const cards=available?peopleReadingBodyHTML(storeId,view,reference):'';
+  const stale=available&&!view?.unchangedNotes&&(!['success','automatic'].includes(view.state)||data?.basis!==view.basis);
+  const notice=stale?'<p class="brief-stale">目前保留前次速覽，以完整原文為準。</p>':'';
+  const change=available?`<span data-insight-change-slot="${esc(storeId)}">${insightChangeBadgeHTML(storeId)}</span>`:'';
+  const tools=`<details class="people-reading-tools" data-reading-key="brief-tools"><summary>整理狀態與來源</summary>
+    <p class="people-reading-status" role="status">${esc(state)}${view?.generatedAt&&!view.protection?.preserveHuman?' · '+esc(dateText(view.generatedAt)):''}</p>
+    ${urgent?'':status}${peopleReadingRecoveryHTML(storeId,view)}${reference.join('')}${actions}
+    ${view?.readingId?peopleAliasHistoryHTML(storeId,view):''}${payload?.bundle&&(view?.readingId||!available)?peopleRelationshipHistoryHTML(storeId):''}${history}
+    ${available?`<details><summary>閱讀來源與限制</summary><p>${view.mode==='automatic'||view.state==='automatic'?'Codex 自動整理，尚未人工核對；':'經人工核對的閱讀整理；'}可回查原句。紫色相鄰卡是疑似同人；只有你逐組確認後才合併速覽顯示，保留原稱呼、原句與可撤回的審核歷史。正式人物與關係圖身分不會被自動改寫；整理不更改原文、日期、關係審核或待辦。新版同人檢視規則首次啟用會補整理；每4天只整理正式筆記有變動或缺少基準的門市，逾期時接續既有工作；人工裁定不因摘要改寫而失效。關係原文不等於已人工確認。逐筆「確定／否定／待確認」只作用於當前人物下的這條具體說法；不連帶確認同名人物或跨店關係。既有關係卡的判斷獨立保留，不以相似姓名或引句自動互相覆蓋；整份速覽核對不代替關係核實。</p></details>`:''}
+  </details>`;
+  return `${highlights}${change}${urgent?status:''}${notice}${cards}<p id="people-relation-error" class="error" role="alert"></p>${tools}`;
 
-
-  return `<h2>到店前先掃這一區</h2>${highlights}<span data-insight-change-slot="${esc(storeId)}">${insightChangeBadgeHTML(storeId)}</span><p class="people-reading-status" role="status">${esc(state)}${view.generatedAt&&!view.protection?.preserveHuman?' · '+esc(dateText(view.generatedAt)):''}</p>${(!['success','automatic'].includes(view.state)||data?.basis!==view.basis)?'<p class="muted">目前保留前次速覽，以完整原文為準。</p>':''}${peopleReadingBodyHTML(storeId,view)}<p id="people-relation-error" class="error" role="alert"></p>${peopleReadingRecoveryHTML(storeId,view)}<details class="people-reading-tools"><summary>速覽核對、歷史與來源</summary>${actions}${view.readingId?peopleAliasHistoryHTML(storeId,view):''}${view.readingId?peopleRelationshipHistoryHTML(storeId):''}${history}<details><summary>閱讀來源與限制</summary><p>${view.mode==='automatic'||view.state==='automatic'?'Codex 自動整理，尚未人工核對；':'經人工核對的閱讀整理；'}可回查原句。紫色相鄰卡是疑似同人；只有你逐組確認後才合併速覽顯示，保留原稱呼、原句與可撤回的審核歷史。正式人物與關係圖身分不會被自動改寫；整理不更改原文、日期、關係審核或待辦。新版同人檢視規則首次啟用會補整理；每4天只整理正式筆記有變動或缺少基準的門市，逾期時接續既有工作；人工裁定不因摘要改寫而失效。關係原文不等於已人工確認。逐筆「確定／否定／待確認」只作用於當前人物下的這條具體說法；不連帶確認同名人物或跨店關係。既有關係卡的判斷獨立保留，不以相似姓名或引句自動互相覆蓋；整份速覽核對不代替關係核實。</p></details></details>`;
 }
 function refreshPeopleReadingPanel(storeId) {
   if(document.hidden||pendingLock||inlineTextContext||editorContext||singleStoreContext||!$('review')?.open||$('review').dataset.singleStoreId!==storeId)return;
@@ -2649,11 +2671,12 @@ function openVisitBrief(storeId, { capture = false, restoreDraft = null, preserv
   const preserving = preservePosition && review.open && review.dataset.singleStoreId === storeId;
   const preserved = preserving ? {
     scrollTop: reviewBody.scrollTop,
+    infoOpen: !!reviewBody.querySelector('.visit-brief-head')?.open,
     secondaryOpen: !!reviewBody.querySelector('.brief-secondary')?.open,
     historyOpen: !!reviewBody.querySelector('.brief-history')?.open,
     tasksOpen: !!reviewBody.querySelector('.reminder-task-history')?.open,
     analysisDetails: [...reviewBody.querySelectorAll('[data-analysis-detail][open]')].map(el => el.dataset.analysisDetail),
-    readingPeople: [...reviewBody.querySelectorAll('[data-reading-person][open]')].map(el=>el.dataset.readingKey),
+    readingPeople: [...reviewBody.querySelectorAll('[data-reading-key][open]')].map(el=>el.dataset.readingKey),
     insightDetails: [...reviewBody.querySelectorAll('[data-insight-detail][open]')].map(el => el.dataset.insightDetail),
     confirmedInsights: [...reviewBody.querySelectorAll('[data-insight-confirmed][open]')].map(el => el.dataset.insightConfirmed)
   } : null;
@@ -2675,13 +2698,20 @@ function openVisitBrief(storeId, { capture = false, restoreDraft = null, preserv
   const explicit = explicitItems ? `<section class="visit-brief-section"><h3>已明確連結的人物與主題</h3><p class="muted">每項連結都保留建立它的拜訪原文。</p><div class="brief-linked-list">${explicitItems}</div></section>` : '';
   singleStoreContext = null; review.dataset.singleStoreId = storeId;
   $('review-title').textContent = '單店拜訪｜' + brief.store.name;
-  reviewBody.innerHTML = `<div class="visit-brief-head"><p>${esc(location)} · ${brief.visitCount} 筆正式拜訪紀錄</p>${storeAttendanceHTML(storeId, true)}</div>${reminders}${storeSupervisionHTML(brief.store)}${monthlyAnalysisStoreHTML(brief.store,'attention')}${storeOriginalTextHTML(brief.store)}${storeMergeOriginsHTML(brief.store)}${singleStoreCaptureHTML()}<section id="people-reading-panel" class="visit-brief-section">${peopleReadingHTML(storeId)}</section><details id="people-reading-formal-home"><summary>其他既有關係線索與審核歷史</summary>${storeInsightsHTML(storeId)}</details>${brief.followups.length ? `<section class="visit-brief-section brief-followups"><h3>明確填寫的下次跟進</h3>${followups}</section>` : ''}<details class="brief-history" ${preserved ? preserved.historyOpen ? 'open' : '' : 'open'}><summary>既有拜訪原文 · 全部 ${history.length} 筆（可直接修改）</summary><p class="muted">點原文可修改；核對後保存新版本，全部原文與歷史保留。</p>${historyHTML}</details>${monthlyAnalysisStoreHTML(brief.store,'saved')}${externalCSVButton(storeId)}<details class="brief-secondary" ${preserved?.secondaryOpen ? 'open' : ''}><summary>查看人物、主題、原文候選與最近拜訪原文</summary><div class="candidate-disclaimer"><strong>內容來源與限制</strong><p>只排列你已填寫的欄位、正式拜訪原文與可追溯候選；不生成或改寫正式拜訪內容。只把全半形、英文字母大小寫與空白差異視為相同內容，標點或用詞不同仍分開；完整歷史永遠保留每一筆。</p></div>${explicit}<section class="visit-brief-section"><h3>原文候選提示</h3><p class="muted">點選每個候選可核對命中的原句、來源與原文狀態。</p><div class="candidate-chip-list">${candidates}</div></section><section class="visit-brief-section"><h3>最近 ${recentCount} 筆拜訪原文${brief.recent.length < recentCount ? ` · 合併顯示 ${brief.recent.length} 組` : ''}</h3>${recent}</section></details>`;
+  reviewBody.innerHTML = `<div class="brief-overview">
+    <details class="visit-brief-head" ${preserved?.infoOpen ? 'open' : ''}>
+      <summary>門市資訊${storeAttendanceHTML(storeId, false, true)}</summary>
+      <p>${esc(location)} · ${brief.visitCount} 筆正式拜訪紀錄</p>
+      ${storeAttendanceHTML(storeId, true)}${storeSupervisionHTML(brief.store)}${storeMergeOriginsHTML(brief.store)}
+    </details>
+    ${reminders}
+  </div>${monthlyAnalysisStoreHTML(brief.store,'attention')}${singleStoreCaptureHTML()}<section id="people-reading-panel" class="visit-brief-section">${peopleReadingHTML(storeId)}</section>${storeOriginalTextHTML(brief.store)}<details id="people-reading-formal-home"><summary>其他既有關係線索與審核歷史</summary>${storeInsightsHTML(storeId)}</details>${brief.followups.length ? `<section class="visit-brief-section brief-followups"><h3>明確填寫的下次跟進</h3>${followups}</section>` : ''}<details class="brief-history" ${preserved ? preserved.historyOpen ? 'open' : '' : 'open'}><summary>既有拜訪原文 · 全部 ${history.length} 筆（可直接修改）</summary><p class="muted">點原文可修改；核對後保存新版本，全部原文與歷史保留。</p>${historyHTML}</details>${monthlyAnalysisStoreHTML(brief.store,'saved')}${externalCSVButton(storeId)}<details class="brief-secondary" ${preserved?.secondaryOpen ? 'open' : ''}><summary>查看人物、主題、原文候選與最近拜訪原文</summary><div class="candidate-disclaimer"><strong>內容來源與限制</strong><p>只排列你已填寫的欄位、正式拜訪原文與可追溯候選；不生成或改寫正式拜訪內容。只把全半形、英文字母大小寫與空白差異視為相同內容，標點或用詞不同仍分開；完整歷史永遠保留每一筆。</p></div>${explicit}<section class="visit-brief-section"><h3>原文候選提示</h3><p class="muted">點選每個候選可核對命中的原句、來源與原文狀態。</p><div class="candidate-chip-list">${candidates}</div></section><section class="visit-brief-section"><h3>最近 ${recentCount} 筆拜訪原文${brief.recent.length < recentCount ? ` · 合併顯示 ${brief.recent.length} 組` : ''}</h3>${recent}</section></details>`;
   $('review-persistent-actions').classList.remove('capture-active');
   $('review-persistent-actions').innerHTML = singleStoreIdleActions(storeId);
   $('review-persistent-actions').hidden = false;
   if (preserving) {
     setReviewMode('visit-brief');
-    for(const detail of reviewBody.querySelectorAll('[data-reading-person]'))detail.open=preserved.readingPeople.includes(detail.dataset.readingKey);
+    for(const detail of reviewBody.querySelectorAll('[data-reading-key]'))detail.open=preserved.readingPeople.includes(detail.dataset.readingKey);
     const taskHistory = reviewBody.querySelector('.reminder-task-history'); if (taskHistory) taskHistory.open = preserved.tasksOpen;
     for (const detail of reviewBody.querySelectorAll('[data-analysis-detail]')) detail.open = preserved.analysisDetails.includes(detail.dataset.analysisDetail);
     for (const detail of reviewBody.querySelectorAll('[data-insight-detail]')) detail.open = preserved.insightDetails.includes(detail.dataset.insightDetail);

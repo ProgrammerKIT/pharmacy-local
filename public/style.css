@@ -586,3 +586,32 @@ img { max-inline-size:100%; height:auto; }
 .people-tier .people-reading-same>summary{background:#f5efff;border-color:#8560ae}
 #people-card-report{overflow-wrap:anywhere}
 .reading-overlap{font-size:.87rem;font-weight:600;color:#714595;margin:12px 0 0}
+
+/* Single-store view: keep the first screen for actionable notes and people. */
+.visit-brief-dialog .brief-overview{display:flex;align-items:flex-start;flex-wrap:wrap;column-gap:8px;margin-bottom:6px}
+.brief-overview>*{flex:1 1 100%;min-width:0}
+.brief-overview .visit-brief-head{flex:1 1 auto;margin:0;overflow-wrap:anywhere}
+.brief-overview .visit-brief-head[open]{flex-basis:100%;padding-bottom:10px;border-bottom:1px solid var(--line)}
+.brief-overview .visit-brief-head>summary,.brief-overview .empty .store-reminder-edit,
+#people-reading-panel .people-reading-tools>summary{box-sizing:border-box;min-height:44px;font-size:.9rem;line-height:1.5;padding:11px 0}
+.brief-overview .visit-brief-head>summary{color:var(--teal);font-weight:600}
+.brief-overview .brief-elapsed,.brief-overview .brief-date-warning{margin-inline-start:10px;color:var(--muted);font-size:.84rem;font-weight:500}
+.brief-overview .brief-date-warning,.brief-stale{color:#88400c}
+.brief-overview .store-memory.empty{flex:0 0 auto;padding:0;border:0;margin:0 0 0 auto}
+.brief-overview .store-memory.empty .store-reminder-edit{color:var(--teal)}
+.brief-overview .store-recurring-reminders{order:1}
+.brief-overview .brief-reminders{order:2}
+#review.visit-brief-dialog #review-body{padding-top:4px}
+#people-reading-panel{margin:0 0 6px}
+#people-reading-panel .people-tier{margin:10px 0}
+#people-reading-panel .people-tier>h3{font-size:.92rem;line-height:1.45;margin-bottom:6px}
+#people-reading-panel .people-reading-person{margin:7px 0}
+#people-reading-panel .people-reading-person>summary{padding:10px 12px;min-height:44px;box-sizing:border-box;overflow-wrap:anywhere}
+#people-reading-panel .people-reading-person>summary span{line-height:1.5;margin-top:3px}
+#people-reading-panel .people-reading-tools{border-top:1px solid var(--line);margin:10px 0 0}
+#people-reading-panel .people-reading-tools>summary,#people-reading-formal-home>summary{color:var(--muted);font-size:.88rem}
+#people-reading-formal-home>summary{padding:10px 0;min-height:44px;box-sizing:border-box}
+#people-relation-error:empty{display:none}
+#people-reading-panel .brief-stale{font-size:.86rem;margin:6px 0}
+.brief-overview .store-recurring-reminders,.brief-overview .brief-reminders{margin:4px 0;padding:9px 12px}
+.brief-overview .brief-reminders p,.brief-overview .store-recurring-reminders p{margin:3px 0}

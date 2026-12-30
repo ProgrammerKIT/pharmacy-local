@@ -16,3 +16,28 @@ function reviewHarness(){const nodes=new Map(),writes=[];const $=id=>{if(!nodes.
 test('real manual preview never saves; acknowledgement and same session/payload are required for commit',async()=>{const h=reviewHarness();await h.ctx.previewPeopleReadingFile(h.file,'s');assert.equal(h.writes.length,0);assert.match(h.$('review-body').innerHTML,/尚無已保存/);await assert.rejects(h.ctx.commitPeopleReading(),/工作階段/);h.$('people-reading-ack').checked=true;h.ctx.payload={...h.payload};await assert.rejects(h.ctx.commitPeopleReading(),/工作階段/);assert.equal(h.writes.length,0);});
 test('real manual commit retains preview on disk failure and saves only after explicit retry',async()=>{const h=reviewHarness();await h.ctx.previewPeopleReadingFile(h.file,'s');h.$('people-reading-ack').checked=true;const original=h.ctx.persist;h.ctx.persist=async()=>{throw Error('fictional disk failure');};await assert.rejects(h.ctx.commitPeopleReading(),/disk failure/);assert.ok(h.ctx.peopleReadingPreview);h.ctx.persist=original;await h.ctx.commitPeopleReading();assert.equal(h.writes.length,1);assert.deepEqual(h.writes[0].bundle,{only:'new-source'});assert.equal(h.ctx.peopleReadingPreview,null);});
 test('app/server never launch a model or call an external AI API',()=>{const server=fs.readFileSync(new URL('../server.mjs',import.meta.url),'utf8');assert.doesNotMatch(server,/people-model|OLLAMA_|api\/people-reading|analyzeLocalPeople/);assert.doesNotMatch(app,/api\/people-reading|readPeopleReading|writePeopleReading/);const h=harness();h.set({basis:'basis',state:'success',result:{...model,people:model.people.map(p=>({...p,candidateGroup:undefined}))}});assert.doesNotMatch(h.ctx.peopleReadingHTML('s'),/people-reading-same/);});
+
+test('single-store cards precede routine status, while actionable warnings remain outside tools',()=>{
+ const h=harness();
+ const render=view=>{
+   h.set(view);
+   const html=h.ctx.peopleReadingHTML('s'), boundary=html.indexOf('<details class="people-reading-tools"');
+   assert.ok(boundary>=0);
+   return [html.slice(0,boundary),html.slice(boundary)];
+ };
+ const [first,tools]=render({basis:'basis',state:'automatic',result:model,generatedAt:'2025-01-01'});
+ assert.match(first,/曾分享使用經驗/);
+ assert.doesNotMatch(first,/已更新|AI 已整理|2025-01-01|到店前先掃|手動單店工具/);
+ assert.match(tools,/整理狀態與來源/);
+ assert.match(tools,/AI 已整理至目前筆記版本/);
+ assert.match(tools,/2025-01-01/);
+ assert.match(tools,/已更新/);
+ assert.match(render({state:'conflict'})[0],/版本分歧/);
+ const job={storeId:'s',state:'queued',resumeAt:1};
+ h.ctx.peopleBatchStatus={enabled:true,entries:[job]};
+ assert.match(render({state:'stale',basis:'changed',result:model})[0],/整理逾期/);
+ job.state='ready';delete job.resumeAt;
+ assert.match(render({state:'missing'})[0],/保持解鎖並同步/);
+ job.state='failed';
+ assert.match(render({state:'missing'})[0],/重試已達上限/);
+});
