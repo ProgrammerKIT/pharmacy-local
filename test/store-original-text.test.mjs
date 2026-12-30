@@ -239,7 +239,11 @@ test('a full 240-store synthetic corpus is covered by default display, profile s
   const h = harness(items), before = h.snapshot(), defaultHTML = h.render(), searchHTML = h.render('corpusneedle');
   for (const item of expected) {
     const count = item.attr || item.contact ? 1 : 0;
-    assertProfile(defaultHTML, item, count); assertProfile(searchHTML, item, count); assertProfile(h.open(item.id), item, count);
+    assertProfile(defaultHTML, item, count); assertProfile(searchHTML, item, count);
+    const brief = h.open(item.id);
+    assertProfile(brief, item, count);
+    assert.equal((brief.match(/id="mdpf"/g) || []).length, 1);
+    assert.match(brief, /其他既有關係線索與審核歷史[\s\S]*2027 MDPF🔥[\s\S]*＋ 新增內文[\s\S]*既有拜訪原文/);
   }
   assert.equal(h.snapshot(), before); assert.deepEqual(h.attempts, []);
 });

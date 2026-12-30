@@ -615,3 +615,13 @@ img { max-inline-size:100%; height:auto; }
 #people-reading-panel .brief-stale{font-size:.86rem;margin:6px 0}
 .brief-overview .store-recurring-reminders,.brief-overview .brief-reminders{margin:4px 0;padding:9px 12px}
 .brief-overview .brief-reminders p,.brief-overview .store-recurring-reminders p{margin:3px 0}
+#mdpf{padding:14px 0;border-top:1px solid var(--line);margin:10px 0}
+#mdpf .section-row{margin:0 0 6px}
+#mdpf h3,#mdpf .mdpf-title{color:var(--teal);font-size:1rem;font-weight:700;margin:0}
+#mdpf button{min-height:44px}
+#mdpf .mdpf-text,#mdpf pre{white-space:pre-wrap;overflow-wrap:anywhere;text-align:left;line-height:1.65;font-weight:400;font-size:1rem}
+#mdpf .mdpf-text{display:block;width:100%;padding:10px 12px;background:white;color:inherit;cursor:text}
+#mdpf textarea{width:100%;margin:10px 0;font-size:16px;line-height:1.65;background:#f8fcfb;border-color:#71a99f}
+#mdpf summary,#mdpf-state{font-size:.87rem;color:var(--muted)}
+#mdpf details{margin:8px 0}
+#mdpf.mdpf-editing>.section-row,#mdpf.mdpf-editing>button,#mdpf [hidden],#mdpf-error:empty{display:none}
