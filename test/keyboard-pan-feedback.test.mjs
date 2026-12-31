@@ -209,3 +209,45 @@ for (const kind of ['DIV', 'TEXTAREA']) {
     assert.ok(f.scrolls.length > initialScrolls, 'typing restores caret visibility assistance');
   });
 }
+
+for (const kind of ['TEXTAREA', 'DIV']) {
+  test(`touch placement, slow drag and delayed native handle events keep both scroll positions in ${kind}`, () => {
+    const f = fixture({kind});
+    f.emit('focusin'); f.openKeyboard(380);
+    f.geometry.caretDocumentTop += 240;
+    f.editor.scrollTop = 145;
+    const count = f.scrolls.length;
+    for (const end of ['pointerup','pointercancel']) {
+      f.emit('pointerdown',{pointerType:'touch',pointerId:5,clientX:40,clientY:40});
+      f.emit('pointermove',{pointerId:5,clientX:43,clientY:41});
+      f.emit(end,{pointerId:5});
+      for (const delay of [10,350,1200]) {
+        f.geometry.time += delay;
+        f.editor.selectionStart = f.editor.selectionEnd = ++f.selection.focusOffset;
+        f.selection.anchorOffset = f.selection.focusOffset;
+        f.emit('selectionchange');
+        assert.equal(f.scrolls.length,count,'no parent scroll');
+        assert.equal(f.editor.scrollTop,145,'no inner scroll');
+      }
+    }
+    f.emit('input');
+    assert.ok(f.scrolls.length>count);
+  });
+  test(`native drag without pointer events keeps layout stable in ${kind}`,()=>{
+    const f=fixture({kind}); f.openKeyboard(390);
+    const before=f.propertyWrites.length, count=f.scrolls.length;
+    f.emit('touchstart'); f.nativePan(34);
+    assert.equal(f.propertyWrites.length,before);
+    f.emit('touchend');
+    f.geometry.time+=2000; f.geometry.caretDocumentTop+=300;
+    f.editor.selectionStart=f.editor.selectionEnd=20;
+    f.selection.anchorOffset=f.selection.focusOffset=20;
+    f.emit('selectionchange');
+    assert.equal(f.scrolls.length,count);
+    f.emit('keydown',{key:'ArrowRight'});
+    f.editor.selectionStart=f.editor.selectionEnd=21;
+    f.selection.anchorOffset=f.selection.focusOffset=21;
+    f.emit('selectionchange');
+    assert.ok(f.scrolls.length>count);
+  });
+}
