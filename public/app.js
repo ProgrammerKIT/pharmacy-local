@@ -353,6 +353,15 @@ function installPhoneEditingViewport() {
   let previousHeight = viewport?.height || window.innerHeight, fallbackHeight = window.innerHeight;
   let allowViewportReveal = true, lastSelection = null;
   let pointer = null, suppressSelectionUntil = 0;
+  // WebKit can deliver collapsed carets long after a native drag ends, even
+  // without a pointer event. Only editing or keyboard navigation ends ownership.
+  let nativePlacement = false, touchingText = false;
+  const multiline = node => node?.tagName === 'TEXTAREA' || !!node?.closest?.('[contenteditable="true"],[contenteditable="plaintext-only"],[data-inline-edit-text]');
+  function ownPlacement(event) {
+    if (!multiline(event.target) && !multiline(document.activeElement)) return;
+    nativePlacement = true;
+    revealCaret = allowViewportReveal = false;
+  }
   const observed = new Set(), geometry = new Map();
   function setGeometry(name, value) {
     if (geometry.get(name) === value) return;
@@ -427,6 +436,7 @@ function installPhoneEditingViewport() {
     if (!Number.isFinite(height) || height <= 0) return;
     const expanding = height > previousHeight + 1;
     const shrinking = height < previousHeight - 1;
+    if (touchingText && !expanding && !shrinking) return;
     const selecting = selectionState()?.[0];
     if (selecting) {
       revealCaret = false;
@@ -460,13 +470,13 @@ function installPhoneEditingViewport() {
     if (!keyboard || expanding || selecting) { revealCaret = false; return; }
     if (pointer) { if (pointer.moved) revealCaret = false; else revealCaret ||= reveal || shrinking; return; }
     revealCaret = false;
-    if (!reveal) return;
+    if (!reveal || touchingText || (nativePlacement && multiline(active) && !shrinking)) return;
     lastSelection = selectionState();
     const control = textControl(active) ? active : null;
     const editor = control || active?.closest?.('[data-inline-edit-text]');
     if (!editor) return;
     let caret;
-    if (control) caret = controlCaret(control);
+    if (control) caret = nativePlacement && multiline(control) ? control.getBoundingClientRect() : controlCaret(control);
     else {
       const selection = window.getSelection();
       if (!selection?.rangeCount || selection.isCollapsed === false || !editor.contains(selection.focusNode)) return;
@@ -515,15 +525,38 @@ function installPhoneEditingViewport() {
   viewport?.addEventListener('scroll', () => { if (!selectionState()?.[0]) schedule(false); }, { passive: true });
   window.addEventListener('resize', () => schedule(false, true), { passive: true });
   window.addEventListener('pageshow', () => schedule(false), { passive: true });
-  document.addEventListener('focusin', requestCaretReveal);
+  document.addEventListener('touchstart', event => {
+    ownPlacement(event);
+    touchingText = nativePlacement && (multiline(event.target) || multiline(document.activeElement));
+  }, { passive: true, capture: true });
+  for (const type of ['touchend','touchcancel']) document.addEventListener(type, event => {
+    if (!touchingText || event.touches?.length) return;
+    touchingText = false;
+    schedule(false);
+  }, { passive: true, capture: true });
+  document.addEventListener('focusin', () => {
+    if (!multiline(document.activeElement)) nativePlacement = false;
+    if (nativePlacement) { allowViewportReveal = true; schedule(false); return; }
+    requestCaretReveal();
+  });
   document.addEventListener('focusout', () => schedule(false));
-  document.addEventListener('input', requestCaretReveal);
+  document.addEventListener('keydown', event => {
+    if (!event.isComposing && /^(Arrow(Left|Right|Up|Down)|Home|End|PageUp|PageDown)$/.test(event.key)) {
+      nativePlacement = false; suppressSelectionUntil = 0;
+    }
+  });
+  document.addEventListener('input', event => {
+    if (event?.isComposing || touchingText) return;
+    nativePlacement = false;
+    requestCaretReveal();
+  });
   document.addEventListener('selectionchange', () => {
     const next = selectionState(); if (!next) return;
     const wasSelecting = lastSelection?.[0];
     const changed = !lastSelection || next.some((value, index) => value !== lastSelection[index]);
     lastSelection = next;
     if (next[0]) {
+      if (multiline(document.activeElement)) nativePlacement = true;
       revealCaret = false;
       allowViewportReveal = false;
       return;
@@ -531,13 +564,17 @@ function installPhoneEditingViewport() {
     // A collapsed selection after a drag can be a native handle notification.
     // Catch up with the viewport once; taps or typing can request caret reveal.
     if (wasSelecting) { schedule(false); return; }
+    if (nativePlacement && multiline(document.activeElement)) return;
     if (changed && !pointer && performance.now() >= suppressSelectionUntil) { allowViewportReveal = true; schedule(true); }
   });
-  document.addEventListener('pointerdown', event => { pointer = { id: event.pointerId, x: event.clientX, y: event.clientY, moved: false, target: event.target }; }, { passive: true });
+  document.addEventListener('pointerdown', event => {
+    if (event.pointerType === 'touch' || event.pointerType === 'pen') ownPlacement(event);
+    pointer = { id: event.pointerId, x: event.clientX, y: event.clientY, moved: false, target: event.target }; }, { passive: true });
   document.addEventListener('pointermove', event => { if (pointer?.id === event.pointerId && Math.hypot(event.clientX - pointer.x, event.clientY - pointer.y) > 8) { pointer.moved = true; revealCaret = false; allowViewportReveal = false; } }, { passive: true });
   for (const type of ['pointerup', 'pointercancel']) document.addEventListener(type, () => {
     const moved = pointer?.moved, target = pointer?.target; pointer = null;
     if (moved || type === 'pointercancel') { revealCaret = false; allowViewportReveal = false; suppressSelectionUntil = performance.now() + 250; }
+    else if (nativePlacement && multiline(document.activeElement)) schedule(false);
     else if (target === document.activeElement && (textControl(target) || target?.closest?.('[data-inline-edit-text]'))) requestCaretReveal();
     else if (revealCaret) schedule(true);
   }, { passive: true });

@@ -625,3 +625,11 @@ img { max-inline-size:100%; height:auto; }
 #mdpf summary,#mdpf-state{font-size:.87rem;color:var(--muted)}
 #mdpf details{margin:8px 0}
 #mdpf.mdpf-editing>.section-row,#mdpf.mdpf-editing>button,#mdpf [hidden],#mdpf-error:empty{display:none}
+
+@media(max-width:760px){
+  /* Keep a long note's edge drag from scrolling the surrounding store sheet. */
+  textarea,[data-inline-edit-text]{font-size:max(16px,1rem);-webkit-user-select:text;user-select:text;touch-action:auto}
+  textarea{overscroll-behavior-y:contain}
+  #review-body:has(textarea:focus),#review-body:has([data-inline-edit-text]:focus){overflow-anchor:none}
+  #mdpf.mdpf-editing{padding-bottom:calc(var(--phone-edit-dock-height,112px) + 20px)}
+}
